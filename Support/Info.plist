@@ -3,6 +3,18 @@
 <!-- Merged with what Xcode generates from the INFOPLIST_KEY_* build settings. -->
 <plist version="1.0">
 <dict>
+	<!-- Deep links: fumail://triage and fumail://open?chat=<id>. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.h3rdus.fumail</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>fumail</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Long-press on the icon (QuickLook in FUMailKit, as Android's shortcuts). -->
 	<key>UIApplicationShortcutItems</key>
 	<array>

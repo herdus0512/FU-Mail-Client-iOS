@@ -11,6 +11,7 @@ struct HomeView: View {
     @State private var selection: Conversation.ID?
     /// A history search result's message, to scroll to once its chat is open.
     @State private var jumpTo: MessageJump?
+    @State private var pendingDeepLink: DeepLink?
     @State private var showSettings = false
     @State private var askedOnce = false
     @State private var columns = isPad ? NavigationSplitViewVisibility.doubleColumn : .automatic
@@ -91,6 +92,13 @@ struct HomeView: View {
             }
         }
         .onChange(of: app.client == nil) { selection = nil }
+        .onOpenURL { url in
+            guard let link = DeepLink(url: url) else { return }
+            pendingDeepLink = link
+            resolveDeepLink()
+        }
+        .onChange(of: app.client?.state.connection.connected) { resolveDeepLink() }
+        .onChange(of: app.client?.state.conversations) { resolveDeepLink() }
         #if DEBUG
         // `make run-fake OPEN=2`: opens the second conversation, for screenshots. Debug builds only.
         .onChange(of: app.client?.state.conversations.map(\.id)) { _, ids in
@@ -99,6 +107,21 @@ struct HomeView: View {
             if ids.indices.contains(index) { selection = ids[index] }
         }
         #endif
+    }
+
+    private func resolveDeepLink() {
+        guard let link = pendingDeepLink else { return }
+        guard app.isConfigured else {
+            pendingDeepLink = nil
+            showSettings = true
+            return
+        }
+        guard let client = app.client, client.state.connection.connected else { return }
+        if let id = link.resolve(in: client.state.conversations) {
+            selection = id
+            showSettings = false
+        }
+        pendingDeepLink = nil
     }
 }
 
