@@ -22,7 +22,7 @@ public enum DeepLink: Equatable, Sendable {
     }
 
     /// Finds the target conversation once the list is loaded; returns nil if no match exists.
-    public func resolve(in conversations: [ConversationListItem]) -> Conversation.ID? {
+    public func resolve(in conversations: [Conversation]) -> Conversation.ID? {
         switch self {
         case .triage:
             conversations.first {

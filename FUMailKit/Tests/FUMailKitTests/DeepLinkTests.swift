@@ -20,9 +20,9 @@ struct DeepLinkTests {
 
     @Test func resolvesAgainstConversations() {
         let now = Date()
-        let first = ConversationListItem(id: UUID(), title: "Inbox", createdAt: now, updatedAt: now)
-        let triage = ConversationListItem(id: UUID(), title: " triage ", createdAt: now, updatedAt: now)
-        let other = ConversationListItem(id: UUID(), title: "Notes", createdAt: now, updatedAt: now)
+        let first = Conversation(id: UUID(), title: "Inbox", createdAt: now, updatedAt: now)
+        let triage = Conversation(id: UUID(), title: " triage ", createdAt: now, updatedAt: now)
+        let other = Conversation(id: UUID(), title: "Notes", createdAt: now, updatedAt: now)
 
         #expect(DeepLink.triage.resolve(in: [first, triage, other]) == triage.id)
         #expect(DeepLink.triage.resolve(in: [first, other]) == nil)
