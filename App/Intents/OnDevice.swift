@@ -80,8 +80,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                     do {
                         let cloud = try await GeminiCloudTts.synthesize(
                             text: trimmed,
-                            apiKey: apiKey,
-                            customIPA: KokoroVoiceStore.mergedPronunciations
+                            apiKey: apiKey
                         )
                         if Task.isCancelled { return }
                         self.isSynthesizing = false
