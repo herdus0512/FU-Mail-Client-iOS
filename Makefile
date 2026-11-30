@@ -65,14 +65,16 @@ sounds:
 check-ids:
 	@test -n "$(TEAM_ID)" || { echo "Fill in TEAM_ID in local.mk first (cp local.mk.example local.mk)."; exit 1; }
 
-# A release build for the App Store, signed with Apple Distribution so entitlements
-# (`archived-expanded-entitlements.xcent`) are embedded in the archive for TestFlight export.
+# A release build for the App Store, left unsigned for development (no registered device needed),
+# with entitlements attached so `-exportArchive` provisions and embeds the App Group for TestFlight.
 archive: check-ids
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Release -destination 'generic/platform=iOS' \
 		-derivedDataPath $(DERIVED) -archivePath $(ARCHIVE) \
-		DEVELOPMENT_TEAM=$(TEAM_ID) CODE_SIGN_IDENTITY="Apple Distribution" -allowProvisioningUpdates \
+		DEVELOPMENT_TEAM=$(TEAM_ID) CODE_SIGNING_ALLOWED=NO \
 		CURRENT_PROJECT_VERSION=$(BUILD_NUMBER) archive \
 		| grep -E "error|warning:|ARCHIVE" ; exit $${PIPESTATUS[0]}
+	cp Support/FUMail.entitlements $(ARCHIVE)/Products/Applications/FUMail.app/archived-expanded-entitlements.xcent
+	codesign --force --sign - --entitlements Support/FUMail.entitlements $(ARCHIVE)/Products/Applications/FUMail.app
 
 # Tests, archives, signs and uploads to App Store Connect. Signing and uploading go through the Apple ID
 # signed in to Xcode (Settings → Accounts; Xcode needn't be open): Apple lets the Account Holder make

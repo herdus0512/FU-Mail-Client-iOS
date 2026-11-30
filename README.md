@@ -11,7 +11,7 @@ and this shows the same conversations and cards. For personal use: installed thr
 - **iOS 27 and later**, iPhone and iPad. SwiftUI, SF Mono for the chat and cards (the standard iOS
   font where you type: the message bar and search), no third-party code.
 
-> **Status: 6.2.1, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
+> **Status: 6.2.2, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
 > conversations, the chat, every card with its buttons (mail,
 > drafts, events, notes, CRM, tasks) and the draft editor, side by side on the iPad in landscape. See
 > [docs/PLAN.md](docs/PLAN.md) and [Versions](#versions).
@@ -253,6 +253,7 @@ one counts this app's own fixes.
 
 | Version | Date | What changed |
 | ------- | ---- | ------------ |
+| 6.2.2 | 2026-11-30 | **Archive App Group entitlements:** `make archive` now attaches `Support/FUMail.entitlements` and `archived-expanded-entitlements.xcent` to the unsigned archive so TestFlight exports embed `group.com.h3rdus.fuapp` without needing a registered development device. |
 | 6.2.1 | 2026-11-30 | **TTS & App Group fixes:** exact Swift counts in **Summarise & Speak**; signed Release archive with `Apple Distribution` so App Group entitlements are embedded for shared Kokoro/TTS config; dropped `systemInstruction` from Gemini Cloud TTS and trimmed the trailing EOS burst (`cleanTailArtifact`). |
 | 6.2.0 | 2026-11-30 | **Gemini Cloud TTS & shared Kokoro voice:** **Summarise & Speak** now uses Gemini Cloud TTS (`en-AU`, `Puck`) when online, falling back to offline Kokoro-82M shared with FU Memo via App Group `group.com.h3rdus.fuapp` (downloaded on demand, not bundled) and then `AVSpeechSynthesizer`; added **Voice (TTS)** settings. |
 | 6.1.7 | 2026-11-29 | **Deep links:** registered the `fumail://` URL scheme so `fumail://triage` opens the Triage chat and `fumail://open?chat=<id>` opens a specific conversation once connected. |
