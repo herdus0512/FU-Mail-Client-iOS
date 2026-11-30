@@ -65,12 +65,13 @@ sounds:
 check-ids:
 	@test -n "$(TEAM_ID)" || { echo "Fill in TEAM_ID in local.mk first (cp local.mk.example local.mk)."; exit 1; }
 
-# A release build for the App Store, left unsigned: signing for development would need a registered
-# device, and TestFlight doesn't. `testflight` signs it for distribution.
+# A release build for the App Store, signed with Apple Distribution so entitlements
+# (`archived-expanded-entitlements.xcent`) are embedded in the archive for TestFlight export.
 archive: check-ids
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Release -destination 'generic/platform=iOS' \
 		-derivedDataPath $(DERIVED) -archivePath $(ARCHIVE) \
-		DEVELOPMENT_TEAM=$(TEAM_ID) CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=$(BUILD_NUMBER) archive \
+		DEVELOPMENT_TEAM=$(TEAM_ID) CODE_SIGN_IDENTITY="Apple Distribution" -allowProvisioningUpdates \
+		CURRENT_PROJECT_VERSION=$(BUILD_NUMBER) archive \
 		| grep -E "error|warning:|ARCHIVE" ; exit $${PIPESTATUS[0]}
 
 # Tests, archives, signs and uploads to App Store Connect. Signing and uploading go through the Apple ID
