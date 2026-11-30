@@ -11,7 +11,7 @@ and this shows the same conversations and cards. For personal use: installed thr
 - **iOS 27 and later**, iPhone and iPad. SwiftUI, SF Mono for the chat and cards (the standard iOS
   font where you type: the message bar and search), no third-party code.
 
-> **Status: 6.1.7, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
+> **Status: 6.2.0, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
 > conversations, the chat, every card with its buttons (mail,
 > drafts, events, notes, CRM, tasks) and the draft editor, side by side on the iPad in landscape. See
 > [docs/PLAN.md](docs/PLAN.md) and [Versions](#versions).
@@ -253,6 +253,7 @@ one counts this app's own fixes.
 
 | Version | Date | What changed |
 | ------- | ---- | ------------ |
+| 6.2.0 | 2026-11-30 | **Gemini Cloud TTS & shared Kokoro voice:** **Summarise & Speak** now uses Gemini Cloud TTS (`en-AU`, `Puck`) when online, falling back to offline Kokoro-82M shared with FU Memo via App Group `group.com.h3rdus.fuapp` (downloaded on demand, not bundled) and then `AVSpeechSynthesizer`; added **Voice (TTS)** settings. |
 | 6.1.7 | 2026-11-29 | **Deep links:** registered the `fumail://` URL scheme so `fumail://triage` opens the Triage chat and `fumail://open?chat=<id>` opens a specific conversation once connected. |
 | 6.1.6 | 2026-11-28 | **Speak:** pronounces neoine with IPA "ni.oʊ.aɪn"; the screen keeps the spelling. |
 | 6.1.5 | 2026-11-28 | **Siri** now gives concise counts ("You have 3 events left today." / "You have 2 pending drafts.") and leads with "What's left in MC Agent" / "What's pending in MC Agent"; **Summarise & Speak** in Quick Look gives fuller summaries (who each draft is to + subject, and which events block which times + when you're free). |
