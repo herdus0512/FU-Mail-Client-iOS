@@ -14,6 +14,10 @@ struct SettingsView: View {
     @State private var showToken = false
     @State private var checking = false
     @State private var signingIn = false
+    @State private var useCloudTts = KokoroVoiceStore.useCloudTts
+    @State private var geminiApiKey = KokoroVoiceStore.geminiApiKey
+    @State private var isRefreshingVoice = false
+    @State private var voiceStatus: String?
     @State private var result: String?
     @State private var problem: String?
     @State private var canSaveAnyway = false
@@ -144,6 +148,52 @@ struct SettingsView: View {
                 } footer: {
                     Text("Every text 12% smaller or 15% larger than the size set for iOS (Settings → Display & Brightness → "
                          + "Text Size), as in the Android app.")
+                }
+
+                Section {
+                    Toggle("Cloud TTS when online (en-AU)", isOn: $useCloudTts)
+                        .onChange(of: useCloudTts) { _, newValue in
+                            KokoroVoiceStore.useCloudTts = newValue
+                        }
+                    SecureField("Gemini API key", text: $geminiApiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: geminiApiKey) { _, newValue in
+                            KokoroVoiceStore.geminiApiKey = newValue
+                        }
+                    Button {
+                        isRefreshingVoice = true
+                        voiceStatus = nil
+                        Task {
+                            do {
+                                _ = try await KokoroVoiceStore.refresh()
+                                let count = KokoroVoiceStore.customPronunciations.count
+                                voiceStatus = "Voice bundle updated (\(count) custom words)."
+                            } catch {
+                                voiceStatus = "Update failed: \(error.localizedDescription)"
+                            }
+                            isRefreshingVoice = false
+                        }
+                    } label: {
+                        HStack {
+                            Text("Refresh Voice Bundle")
+                            Spacer()
+                            if isRefreshingVoice {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(isRefreshingVoice)
+                    if let voiceStatus {
+                        Text(voiceStatus)
+                            .appFont(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Voice (TTS)")
+                } footer: {
+                    Text("Uses Gemini 3.8 Flash-Lite TTS (Puck, en-AU) when online and falls back to offline Kokoro. "
+                         + "Shared with FU Memo via App Group.")
                 }
 
                 if app.hasToken {

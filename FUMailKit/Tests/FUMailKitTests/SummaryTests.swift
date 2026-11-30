@@ -6,11 +6,11 @@ import Testing
 struct SummaryTests {
     @Test func theInstructionsAskForElaborateQuickLookSummaries() {
         #expect(QuickLook.restOfToday.summaryInstruction == "Below is what's left on my calendar today, one event per line. "
-                + "In two to three short, friendly sentences, tell me how many events are left, which events block which times, "
-                + "and when I'm free. Don't invent anything.")
+                + "In two to three short, friendly sentences, each under 18 words, tell me how many events are left, which "
+                + "events block which times, and when I'm free. Do not use Markdown, bullet points, or emojis. Don't invent anything.")
         #expect(QuickLook.pendingDrafts.summaryInstruction == "Below are my unsent email drafts, one per line (who it's to, "
-                + "then the subject). In two to three short, friendly sentences, tell me how many drafts there are, who each one "
-                + "is to, and what the subject is. Don't invent anything.")
+                + "then the subject). In two to three short, friendly sentences, each under 18 words, tell me how many drafts "
+                + "there are, who each one is to, and what the subject is. Do not use Markdown, bullet points, or emojis. Don't invent anything.")
         #expect(QuickLook.pendingDrafts.summaryPrompt("To Bob: Q4") == QuickLook.pendingDrafts.summaryInstruction + "\n\nTo Bob: Q4")
     }
 

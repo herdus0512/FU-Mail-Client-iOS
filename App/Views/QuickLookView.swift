@@ -78,13 +78,16 @@ struct QuickLookView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    if summarizing { ProgressView().controlSize(.small) }
+                    if summarizing || speaker.isSynthesizing { ProgressView().controlSize(.small) }
                     Text(speaker.isSpeaking ? "Stop" : "Summarise & Speak")
                 }
             }
             .buttonStyle(.bordered)
             .disabled(summarizing)
             if let summaryNote { WarningText(summaryNote) }
+            if let statusNote = speaker.statusNote {
+                Text(statusNote).appFont(.caption).foregroundStyle(.secondary)
+            }
             if let summary {
                 Text(summary).appFont(.subheadline)
                 Text("Summary by Apple Intelligence, on this iPhone").appFont(.caption2).foregroundStyle(.secondary)
