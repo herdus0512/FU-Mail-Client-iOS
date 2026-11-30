@@ -67,7 +67,7 @@ struct QuickLookView: View {
                 summarizing = true
                 summaryNote = nil
                 Task {
-                    switch await OnDeviceSummary.summarize(kind, lines: QuickLook.lines(answer)) {
+                    switch await OnDeviceSummary.summarize(kind, answer: answer) {
                     case .success(let text):
                         summary = text
                         speaker.speak(text)

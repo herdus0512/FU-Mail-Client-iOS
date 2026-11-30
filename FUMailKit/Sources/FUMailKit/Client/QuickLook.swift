@@ -29,22 +29,54 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         case problem(String)
     }
 
-    /// What the on-device model is asked for **Summarise & Speak**.
+    /// What the on-device model is asked for **Summarise & Speak** (the exact count is prepended by Swift).
     public var summaryInstruction: String {
         switch self {
         case .restOfToday:
-            "Below is what's left on my calendar today, one event per line. In two to three short, friendly "
-                + "sentences, each under 18 words, tell me how many events are left, which events block which times, "
-                + "and when I'm free. Do not use Markdown, bullet points, or emojis. Don't invent anything."
+            "Below is what's left on my calendar today (with the current time and total count). In one or two "
+                + "short, friendly sentences, each under 18 words, tell me which events block which times and when "
+                + "I'm free. Do not state a different count. Do not use Markdown, bullet points, or emojis. Don't invent anything."
         case .pendingDrafts:
-            "Below are my unsent email drafts, one per line (who it's to, then the subject). In two to three "
-                + "short, friendly sentences, each under 18 words, tell me how many drafts there are, who each one is to, "
-                + "and what the subject is. Do not use Markdown, bullet points, or emojis. Don't invent anything."
+            "Below are my unsent email drafts (with the exact total count). In one or two short, friendly "
+                + "sentences, each under 18 words, tell me who each draft is to and what the subject is. Do not "
+                + "state a different count. Do not use Markdown, bullet points, or emojis. Don't invent anything."
         }
     }
 
     /// What the model is given: the instruction, a blank line, then the lines.
     public func summaryPrompt(_ lines: String) -> String { "\(summaryInstruction)\n\n\(lines)" }
+
+    /// Whether the card has zero items (so no on-device summary is needed).
+    public static func isEmpty(_ answer: Answer) -> Bool {
+        switch answer {
+        case .card(.events(let card)): card.events.isEmpty
+        case .card(.draftList(let card)): card.items.isEmpty
+        default: false
+        }
+    }
+
+    /// Numbered prompt with the exact count (and current time for calendar) so the on-device model never miscounts.
+    public func summaryPrompt(for answer: Answer, now: Date = .now, timeZone: TimeZone = .autoupdatingCurrent,
+                              locale: Locale = .autoupdatingCurrent) -> String {
+        let rawLines = Self.lines(answer, timeZone: timeZone, locale: locale)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .enumerated()
+            .map { "\($0.offset + 1). \($0.element)" }
+            .joined(separator: "\n")
+        var meta: [String] = []
+        switch answer {
+        case .card(.events(let card)):
+            let timeStyle = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
+            meta.append("Current time: \(now.formatted(timeStyle))")
+            meta.append("Total events: \(card.events.count)")
+        case .card(.draftList(let card)):
+            meta.append("Total drafts: \(card.items.count)")
+        default:
+            break
+        }
+        let body = meta.isEmpty ? rawLines : meta.joined(separator: "\n") + "\n" + rawLines
+        return "\(summaryInstruction)\n\n\(body)"
+    }
 
     /// Concise count-only summary for Siri / Shortcuts (`IntentDialog`).
     public static func siriSummary(_ answer: Answer) -> String {

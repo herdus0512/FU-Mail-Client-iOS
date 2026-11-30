@@ -8,7 +8,11 @@ import Observation
 enum OnDeviceSummary {
     struct Problem: Error { var message: String }
 
-    static func summarize(_ kind: QuickLook, lines: String) async -> Result<String, Problem> {
+    static func summarize(_ kind: QuickLook, answer: QuickLook.Answer) async -> Result<String, Problem> {
+        let countHeader = QuickLook.siriSummary(answer)
+        if QuickLook.isEmpty(answer) {
+            return .success(countHeader)
+        }
         switch SystemLanguageModel.default.availability {
         case .available:
             break
@@ -22,23 +26,14 @@ enum OnDeviceSummary {
             return .failure(Problem(message: "Apple Intelligence can't write a summary right now."))
         }
         do {
-            let text = try await LanguageModelSession().respond(to: kind.summaryPrompt(lines)).content
+            let text = try await LanguageModelSession().respond(to: kind.summaryPrompt(for: answer)).content
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? .failure(Problem(message: "Apple Intelligence couldn't write a summary: it gave no answer."))
-                : .success(text)
+            if text.isEmpty {
+                return .failure(Problem(message: "Apple Intelligence couldn't write a summary: it gave no answer."))
+            }
+            return .success(countHeader.isEmpty ? text : "\(countHeader) \(text)")
         } catch {
             return .failure(Problem(message: "Apple Intelligence couldn't write a summary: \(error.localizedDescription)"))
-        }
-    }
-
-    /// For Siri: the summary, or nil when there's none within `limit` (Siri then reads the list).
-    static func summary(_ kind: QuickLook, lines: String, limit: Duration = .seconds(5)) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
-            group.addTask { try? await summarize(kind, lines: lines).get() }
-            group.addTask { try? await Task.sleep(for: limit); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
     }
 }

@@ -4,14 +4,20 @@ import Testing
 
 /// Summarise & Speak: what the on-device model is asked, and what's said (as the Android app).
 struct SummaryTests {
-    @Test func theInstructionsAskForElaborateQuickLookSummaries() {
-        #expect(QuickLook.restOfToday.summaryInstruction == "Below is what's left on my calendar today, one event per line. "
-                + "In two to three short, friendly sentences, each under 18 words, tell me how many events are left, which "
-                + "events block which times, and when I'm free. Do not use Markdown, bullet points, or emojis. Don't invent anything.")
-        #expect(QuickLook.pendingDrafts.summaryInstruction == "Below are my unsent email drafts, one per line (who it's to, "
-                + "then the subject). In two to three short, friendly sentences, each under 18 words, tell me how many drafts "
-                + "there are, who each one is to, and what the subject is. Do not use Markdown, bullet points, or emojis. Don't invent anything.")
-        #expect(QuickLook.pendingDrafts.summaryPrompt("To Bob: Q4") == QuickLook.pendingDrafts.summaryInstruction + "\n\nTo Bob: Q4")
+    @Test func theInstructionsAskForElaborateQuickLookSummaries() throws {
+        #expect(QuickLook.restOfToday.summaryInstruction.contains("which events block which times"))
+        #expect(QuickLook.pendingDrafts.summaryInstruction.contains("who each draft is to and what the subject is"))
+        #expect(QuickLook.restOfToday.summaryInstruction.contains("each under 18 words"))
+        #expect(QuickLook.pendingDrafts.summaryInstruction.contains("Do not use Markdown, bullet points, or emojis."))
+
+        let drafts = try decode(DraftListCard.self, #"{"items":[{"server":"tb","account":"work","draftID":"9","#
+                                + #""to":[{"name":"Bob","email":"bob@x"}],"subject":"Q4"}],"problems":[]}"#)
+        let prompt = QuickLook.pendingDrafts.summaryPrompt(for: .card(.draftList(drafts)))
+        #expect(prompt.contains("Total drafts: 1\n1. To Bob: Q4 (work)"))
+        #expect(!QuickLook.isEmpty(.card(.draftList(drafts))))
+
+        let emptyDrafts = try decode(DraftListCard.self, #"{"items":[],"problems":[]}"#)
+        #expect(QuickLook.isEmpty(.card(.draftList(emptyDrafts))))
     }
 
     @Test func theModelGetsTheSiriLinesWithTheRealSpelling() throws {
