@@ -29,22 +29,23 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         case problem(String)
     }
 
-    /// What the on-device model is asked for **Summarise & Speak** (the exact count is prepended by Swift).
+    /// What the on-device model is asked for **Summarise & Speak** (the exact count is prepended by Swift). It comes
+    /// after the lines: a 1B model forgets an instruction placed above the text (FU-LLM-iOS docs/quality-2026-12.md).
     public var summaryInstruction: String {
         switch self {
         case .restOfToday:
-            "Below is what's left on my calendar today (with the current time and total count). In one or two "
+            "Above is what's left on my calendar today (with the current time and total count). In one or two "
                 + "short, friendly sentences, each under 18 words, tell me which events block which times and when "
                 + "I'm free. Do not state a different count. Do not use Markdown, bullet points, or emojis. Don't invent anything."
         case .pendingDrafts:
-            "Below are my unsent email drafts (with the exact total count). In one or two short, friendly "
+            "Above are my unsent email drafts (with the exact total count). In one or two short, friendly "
                 + "sentences, each under 18 words, tell me who each draft is to and what the subject is. Do not "
                 + "state a different count. Do not use Markdown, bullet points, or emojis. Don't invent anything."
         }
     }
 
-    /// What the model is given: the instruction, a blank line, then the lines.
-    public func summaryPrompt(_ lines: String) -> String { "\(summaryInstruction)\n\n\(lines)" }
+    /// What the model is given: the lines, a blank line, then the instruction.
+    public func summaryPrompt(_ lines: String) -> String { "\(lines)\n\n\(summaryInstruction)" }
 
     /// Whether the card has zero items (so no on-device summary is needed).
     public static func isEmpty(_ answer: Answer) -> Bool {
@@ -55,9 +56,17 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         }
     }
 
-    /// Numbered prompt with the exact count (and current time for calendar) so the on-device model never miscounts.
+    /// Numbered prompt with the exact count (and current time for calendar) so the on-device model never miscounts:
+    /// `summaryContent`, a blank line, then `summaryInstruction`.
     public func summaryPrompt(for answer: Answer, now: Date = .now, timeZone: TimeZone = .autoupdatingCurrent,
                               locale: Locale = .autoupdatingCurrent) -> String {
+        summaryPrompt(summaryContent(for: answer, now: now, timeZone: timeZone, locale: locale))
+    }
+
+    /// The numbered lines under the exact count (and current time for calendar), without the instruction. Offline
+    /// Gemma gets this and the instruction separately, so a cut for length takes from these lines, never the instruction.
+    public func summaryContent(for answer: Answer, now: Date = .now, timeZone: TimeZone = .autoupdatingCurrent,
+                               locale: Locale = .autoupdatingCurrent) -> String {
         let rawLines = Self.lines(answer, timeZone: timeZone, locale: locale)
             .split(separator: "\n", omittingEmptySubsequences: true)
             .enumerated()
@@ -74,8 +83,7 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         default:
             break
         }
-        let body = meta.isEmpty ? rawLines : meta.joined(separator: "\n") + "\n" + rawLines
-        return "\(summaryInstruction)\n\n\(body)"
+        return meta.isEmpty ? rawLines : meta.joined(separator: "\n") + "\n" + rawLines
     }
 
     /// Concise count-only summary for Siri / Shortcuts (`IntentDialog`).

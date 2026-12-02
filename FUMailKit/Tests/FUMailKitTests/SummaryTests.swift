@@ -16,6 +16,16 @@ struct SummaryTests {
         #expect(prompt.contains("Total drafts: 1\n1. To Bob: Q4 (work)"))
         #expect(!QuickLook.isEmpty(.card(.draftList(drafts))))
 
+        // The lines first, then a blank line and the instruction (a 1B model forgets one placed above the text).
+        let content = QuickLook.pendingDrafts.summaryContent(for: .card(.draftList(drafts)))
+        #expect(content == "Total drafts: 1\n1. To Bob: Q4 (work)")
+        #expect(prompt == content + "\n\n" + QuickLook.pendingDrafts.summaryInstruction)
+        #expect(QuickLook.pendingDrafts.summaryInstruction.hasPrefix("Above are my unsent email drafts"))
+        #expect(QuickLook.restOfToday.summaryInstruction.hasPrefix("Above is what's left on my calendar"))
+        for kind in QuickLook.allCases {
+            #expect(kind.summaryInstruction.contains("Do not state a different count."))
+        }
+
         let emptyDrafts = try decode(DraftListCard.self, #"{"items":[],"problems":[]}"#)
         #expect(QuickLook.isEmpty(.card(.draftList(emptyDrafts))))
     }

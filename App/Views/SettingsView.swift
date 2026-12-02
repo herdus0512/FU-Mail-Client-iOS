@@ -22,6 +22,9 @@ struct SettingsView: View {
     @State private var problem: String?
     @State private var canSaveAnyway = false
     @State private var confirmForget = false
+    @State private var useLocalLLM = GemmaModelStore.useLocalLLM
+    @State private var confirmDeleteGemma = false
+    private var gemma = GemmaModelController.shared
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -196,6 +199,8 @@ struct SettingsView: View {
                          + "Shared with FU Memo via App Group.")
                 }
 
+                offlineSummarySection
+
                 if app.hasToken {
                     Section {
                         Button("Forget token", role: .destructive) { confirmForget = true }
@@ -216,6 +221,11 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .confirmationDialog("Delete the offline model?", isPresented: $confirmDeleteGemma, titleVisibility: .visible) {
+                Button("Delete Offline Model", role: .destructive) { gemma.delete() }
+            } message: {
+                Text("Frees about 650 MB. FU Memo uses the same copy, so it's removed there too.")
             }
             .confirmationDialog("Forget the token?", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("Forget token", role: .destructive) {
@@ -323,5 +333,71 @@ private struct AddressRow: View {
             if let warning { WarningText(warning) }
         }
         .padding(.vertical, 2)
+    }
+}
+
+extension SettingsView {
+    /// The offline Gemma 3 1B summary model, as FU Memo's Settings: toggle, download with progress, version and
+    /// compute plan. The model and the switch are shared with FU Memo; "prepared" is this app's own.
+    @ViewBuilder
+    var offlineSummarySection: some View {
+        Section {
+            Toggle("Offline Gemma summary", isOn: $useLocalLLM)
+                .onChange(of: useLocalLLM) { _, newValue in
+                    GemmaModelStore.useLocalLLM = newValue
+                }
+            LabeledContent("Offline Gemma") {
+                Text(gemma.detail)
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+            switch gemma.phase {
+            case .downloading(let fraction):
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: fraction)
+                    Text("Downloading \(Int(fraction * 100))% of \(GemmaModelStore.approximateDownloadSize). "
+                         + "Keep FU Mail open until it's done.")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            case .preparing:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Preparing offline model… (about 40 s, once)")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            case .failed(let message):
+                Text(message)
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+            case .idle:
+                EmptyView()
+            }
+            if gemma.isInstalled {
+                if !GemmaModelStore.isPrepared {
+                    Button("Prepare Now") { gemma.prepareNow() }
+                        .disabled(gemma.isBusy)
+                }
+                Button("Refresh Offline Model") { gemma.download(force: true) }
+                    .disabled(gemma.isBusy)
+                Button("Delete Offline Model", role: .destructive) { confirmDeleteGemma = true }
+                    .disabled(gemma.isBusy)
+            } else {
+                Button("Download Offline Model (\(GemmaModelStore.approximateDownloadSize))") {
+                    gemma.download(force: false)
+                }
+                .disabled(gemma.isBusy)
+            }
+        } header: {
+            Text("Offline Summary")
+        } footer: {
+            Text("Gemma 3 1B runs on the Neural Engine and writes Summarise & Speak summaries offline, before Apple "
+                 + "Intelligence. It downloads only when you tap Download and is shared with FU Memo; the switch is per "
+                 + "device. Gemma is provided under and subject to the Gemma Terms of Use found at "
+                 + "gemma.ai/resources/terms.")
+        }
+        .onAppear { gemma.refresh() }
     }
 }

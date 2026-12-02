@@ -10,6 +10,8 @@ struct QuickLookView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var answer: QuickLook.Answer?
     @State private var summary: String?
+    @State private var summaryLabel = ""
+    @State private var summaryStatus: String?
     @State private var summaryNote: String?
     @State private var summarizing = false
     @State private var speaker = Speaker()
@@ -57,7 +59,8 @@ struct QuickLookView: View {
         }
     }
 
-    /// One button, as on Android: the summary written on this iPhone, then read aloud. If it fails, it says
+    /// One button, as on Android: the summary written on this iPhone or iPad (offline Gemma, else Apple
+    /// Intelligence), then read aloud. If it fails, it says
     /// why and doesn't speak. While speaking, it's Stop. Never starts by itself.
     private var summarizeAndSpeak: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -67,10 +70,15 @@ struct QuickLookView: View {
                 summarizing = true
                 summaryNote = nil
                 Task {
-                    switch await OnDeviceSummary.summarize(kind, answer: answer) {
-                    case .success(let text):
-                        summary = text
-                        speaker.speak(text)
+                    let result = await OnDeviceSummary.summarize(kind, answer: answer) { status in
+                        summaryStatus = status
+                    }
+                    summaryStatus = nil
+                    switch result {
+                    case .success(let result):
+                        summary = result.text
+                        summaryLabel = result.sourceLabel
+                        speaker.speak(result.text)
                     case .failure(let problem):
                         summaryNote = problem.message
                     }
@@ -85,12 +93,17 @@ struct QuickLookView: View {
             .buttonStyle(.bordered)
             .disabled(summarizing)
             if let summaryNote { WarningText(summaryNote) }
+            if let summaryStatus {
+                Text(summaryStatus).appFont(.caption).foregroundStyle(.secondary)
+            }
             if let statusNote = speaker.statusNote {
                 Text(statusNote).appFont(.caption).foregroundStyle(.secondary)
             }
             if let summary {
                 Text(summary).appFont(.subheadline)
-                Text("Summary by Apple Intelligence, on this iPhone").appFont(.caption2).foregroundStyle(.secondary)
+                if !summaryLabel.isEmpty {
+                    Text(summaryLabel).appFont(.caption2).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.top, 12)
@@ -101,6 +114,7 @@ struct QuickLookView: View {
         speaker.stop()
         answer = nil
         summary = nil
+        summaryLabel = ""
         summaryNote = nil
         answer = await client.quickLook(kind)
     }

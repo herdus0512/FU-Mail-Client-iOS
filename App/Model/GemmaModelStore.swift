@@ -1,0 +1,113 @@
+import Foundation
+
+/// The offline Gemma 3 1B summary model: `gemma3-1b-ios.zip` (built by FU-LLM-iOS) installed into
+/// `group.com.h3rdus.fuapp/LLM/`, shared with FU Memo. Unlike the Kokoro voice it's only downloaded when the user taps
+/// Download in Settings. The bundle contract (functions, inputs, `manifest.json`) is in FU-LLM-iOS's README.
+enum GemmaModelStore {
+    static let bundleURL = URL(string: "https://tts.cooltym.net/gemma3-1b-ios.zip")!
+    /// The size of `gemma3-1b-ios.zip` v1.0.0, for progress when the server sends no Content-Length. Update it with the bundle.
+    static let expectedDownloadBytes: Int64 = 607_128_060
+    static let approximateDownloadSize = "~610 MB"
+
+    private static let useLocalLLMDefaultsKey = "use_local_llm"
+    private static let preparedFingerprintKey = "gemma_prepared_fingerprint"
+    private static let preparedComputePlanKey = "gemma_compute_plan"
+
+    static let installer = AppGroupBundleInstaller(
+        folderName: "LLM",
+        bundleURL: bundleURL,
+        requiredItems: ["Gemma3_1B.mlmodelc", "tokenizer.json", "tokenizer_config.json", "GEMMA_TERMS.txt", "manifest.json"],
+        noun: "offline model",
+        expectedBytes: expectedDownloadBytes
+    )
+
+    static var directory: URL? { installer.directory }
+    static var isInstalled: Bool { installer.isInstalled }
+
+    private static var sharedDefaults: UserDefaults {
+        UserDefaults(suiteName: AppGroupBundleInstaller.appGroupID) ?? .standard
+    }
+
+    /// Settings → "Offline Gemma summary". Per device (App Group defaults, so FU Memo follows it), on by default.
+    static var useLocalLLM: Bool {
+        get {
+            if sharedDefaults.object(forKey: useLocalLLMDefaultsKey) == nil { return true }
+            return sharedDefaults.bool(forKey: useLocalLLMDefaultsKey)
+        }
+        set { sharedDefaults.set(newValue, forKey: useLocalLLMDefaultsKey) }
+    }
+
+    struct Manifest: Decodable, Sendable {
+        let version: String?
+        let model: String
+        let contextLength: Int
+        let prefillChunk: Int
+        let lmHeadChunks: Int
+        let bosTokenId: Int32
+        let stopTokenIds: [Int32]
+        let computePlan: String?
+    }
+
+    static func loadManifest() throws -> Manifest {
+        guard let url = directory?.appendingPathComponent("manifest.json") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url))
+    }
+
+    static var installedVersion: String? {
+        guard isInstalled, let version = try? loadManifest().version, !version.isEmpty else { return nil }
+        return "v\(version)"
+    }
+
+    // MARK: - Prepared (the Neural Engine compile, cached by iOS)
+
+    /// Changes with the bundle, the app build and iOS, after which iOS may compile the model again (~40 s).
+    private static var fingerprint: String {
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "\(installedVersion ?? "?")|\(build)|\(ProcessInfo.processInfo.operatingSystemVersionString)"
+    }
+
+    /// Whether this app has loaded the installed model since the last bundle, app or iOS update, so loading it
+    /// should be quick. Kept in this app's own defaults: each app has its own compiled cache.
+    static var isPrepared: Bool {
+        isInstalled && UserDefaults.standard.string(forKey: preparedFingerprintKey) == fingerprint
+    }
+
+    /// The compute plan measured on this device when it was last prepared from Settings.
+    static var preparedComputePlan: String? {
+        UserDefaults.standard.string(forKey: preparedComputePlanKey)
+    }
+
+    static func markPrepared(computePlan: String? = nil) {
+        UserDefaults.standard.set(fingerprint, forKey: preparedFingerprintKey)
+        if let computePlan {
+            UserDefaults.standard.set(computePlan, forKey: preparedComputePlanKey)
+        }
+    }
+
+    static func clearPrepared() {
+        UserDefaults.standard.removeObject(forKey: preparedFingerprintKey)
+        UserDefaults.standard.removeObject(forKey: preparedComputePlanKey)
+    }
+
+    // MARK: - Install / remove
+
+    /// Downloads and installs the bundle (`force` re-downloads it). The loaded model is released before the swap.
+    static func install(force: Bool, progress: @escaping @Sendable (Double) -> Void) async throws {
+        _ = try await installer.install(
+            force: force,
+            beforeSwap: {
+                await GemmaSummaryEngine.shared.release()
+                clearPrepared()
+            },
+            progress: progress
+        )
+    }
+
+    static func remove() async throws {
+        await GemmaSummaryEngine.shared.release()
+        clearPrepared()
+        try await installer.remove()
+    }
+}

@@ -2,36 +2,97 @@ import AVFoundation
 import FoundationModels
 import FUMailKit
 import Observation
+import UIKit
 
-/// A sentence or two about a quick look, written by Apple Intelligence's model on this iPhone (as the
-/// Android app's Gemini Nano): nothing is sent anywhere. Fails with words to show when it can't.
+/// A sentence or two about a quick look, written on this iPhone or iPad (nothing is sent anywhere) by the first of
+/// these that works, as FU Memo's `MemoSummarizer` after its cloud step:
+/// 1. the offline Gemma 3 1B model (`GemmaSummaryEngine`), when it's downloaded and "Offline Gemma summary" is on;
+/// 2. Apple Intelligence's model on the device (as the Android app falls back to Gemini Nano).
+/// Fails with words to show when neither can.
 enum OnDeviceSummary {
+    struct SummaryResult: Sendable {
+        let text: String
+        let sourceLabel: String
+    }
+
     struct Problem: Error { var message: String }
 
-    static func summarize(_ kind: QuickLook, answer: QuickLook.Answer) async -> Result<String, Problem> {
+    /// FU Mail's lists are short; this only guards Apple Intelligence's context (Gemma cuts its own to fit).
+    private static let maxContentCharacters = 12_000
+
+    /// - Parameters:
+    ///   - allowsSlowOfflineModel: false (for Siri) skips Gemma when its slow first load (~40 s) is likely.
+    ///   - onStatus: progress words to show while it works ("Preparing offline model…"), or nil to clear them.
+    static func summarize(
+        _ kind: QuickLook,
+        answer: QuickLook.Answer,
+        allowsSlowOfflineModel: Bool = true,
+        onStatus: (@MainActor @Sendable (String?) -> Void)? = nil
+    ) async -> Result<SummaryResult, Problem> {
+        let device = await MainActor.run { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
         let countHeader = QuickLook.siriSummary(answer)
         if QuickLook.isEmpty(answer) {
-            return .success(countHeader)
+            return .success(SummaryResult(text: countHeader, sourceLabel: ""))
         }
+        func withHeader(_ text: String) -> String { countHeader.isEmpty ? text : "\(countHeader) \(text)" }
+
+        let fullContent = kind.summaryContent(for: answer)
+        let content = fullContent.count > maxContentCharacters
+            ? String(fullContent.prefix(maxContentCharacters))
+            : fullContent
+        let instruction = kind.summaryInstruction
+
+        var gemmaFailure: String?
+        if GemmaModelStore.useLocalLLM, GemmaModelStore.isInstalled,
+           allowsSlowOfflineModel || GemmaModelStore.isPrepared {
+            do {
+                let text = try await GemmaSummaryEngine.shared.summarize(content: content, instruction: instruction) {
+                    await onStatus?("Preparing offline model…")
+                }
+                await onStatus?(nil)
+                if !text.isEmpty {
+                    return .success(SummaryResult(text: withHeader(text), sourceLabel: "Summary by Gemma 3 1B, on this \(device)"))
+                }
+                gemmaFailure = "it gave no answer"
+            } catch {
+                await onStatus?(nil)
+                gemmaFailure = error.localizedDescription
+            }
+        }
+
+        // Says why Gemma didn't write it, or that it can be downloaded, after a reason Apple Intelligence can't.
+        func unavailable(_ reason: String) -> Result<SummaryResult, Problem> {
+            if let gemmaFailure {
+                return .failure(Problem(message: "\(reason) Offline Gemma couldn't either: \(gemmaFailure)."))
+            }
+            if !GemmaModelStore.isInstalled, GemmaModelStore.useLocalLLM {
+                return .failure(Problem(message: "\(reason) Download the offline model in Settings → Offline Summary to summarise offline."))
+            }
+            return .failure(Problem(message: reason))
+        }
+
         switch SystemLanguageModel.default.availability {
         case .available:
             break
         case .unavailable(.deviceNotEligible):
-            return .failure(Problem(message: "This iPhone can't write summaries on the device (no Apple Intelligence)."))
+            return unavailable("This \(device) can't write summaries on the device (no Apple Intelligence).")
         case .unavailable(.appleIntelligenceNotEnabled):
-            return .failure(Problem(message: "Apple Intelligence is off (Settings → Apple Intelligence & Siri)."))
+            return unavailable("Apple Intelligence is off (Settings → Apple Intelligence & Siri).")
         case .unavailable(.modelNotReady):
-            return .failure(Problem(message: "Apple Intelligence isn't ready on this iPhone yet. Try again in a minute."))
+            return unavailable("Apple Intelligence isn't ready on this \(device) yet. Try again in a minute.")
         case .unavailable:
-            return .failure(Problem(message: "Apple Intelligence can't write a summary right now."))
+            return unavailable("Apple Intelligence can't write a summary right now.")
         }
+
+        let gemmaNote = gemmaFailure.map { " (offline Gemma: \($0))" } ?? ""
+        let label = "Summary by Apple Intelligence, on this \(device)\(gemmaNote)"
         do {
-            let text = try await LanguageModelSession().respond(to: kind.summaryPrompt(for: answer)).content
+            let text = try await LanguageModelSession().respond(to: kind.summaryPrompt(content)).content
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty {
                 return .failure(Problem(message: "Apple Intelligence couldn't write a summary: it gave no answer."))
             }
-            return .success(countHeader.isEmpty ? text : "\(countHeader) \(text)")
+            return .success(SummaryResult(text: withHeader(text), sourceLabel: label))
         } catch {
             return .failure(Problem(message: "Apple Intelligence couldn't write a summary: \(error.localizedDescription)"))
         }

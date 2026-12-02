@@ -4,7 +4,7 @@ import Foundation
 /// Manages the shared on-device Kokoro CoreML voice bundle inside `group.com.h3rdus.fuapp/Kokoro/`
 /// so FU Memo and FU Mail share one downloaded ~289 MB copy on device.
 enum KokoroVoiceStore {
-    static let appGroupID = "group.com.h3rdus.fuapp"
+    static let appGroupID = AppGroupBundleInstaller.appGroupID
     static let bundleURL = URL(string: "https://tts.cooltym.net/kokoro-ios.zip")!
 
     private static let geminiKeyDefaultsKey = "gemini_tts_api_key"
