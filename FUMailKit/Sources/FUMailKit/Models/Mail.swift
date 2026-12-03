@@ -146,6 +146,14 @@ public struct EmailMessage: Codable, Sendable, Hashable, Identifiable {
     public var headerMessageID: String? = nil
     /// An unsent draft in the thread (FU Mail 6.1.1 and later); left out otherwise, and by servers that don't say.
     public var isDraft: Bool? = nil
+    /// This message in the web app (M365, Gmail; FU Mail 6.7.4 and later); left out for other accounts.
+    public var link: String? = nil
+
+    /// `link` to open, when there's one (an empty or unreadable one counts as none).
+    public var browserURL: URL? {
+        guard let link = link?.trimmingCharacters(in: .whitespacesAndNewlines), !link.isEmpty else { return nil }
+        return URL(string: link)
+    }
 
     /// The start of the text on one line, for a folded message.
     public var preview: String {
@@ -301,8 +309,13 @@ public struct DraftCard: Codable, Sendable, Hashable {
     /// replaced the draft's formatting, including any signature added in Google Mail."; left out otherwise.
     public var warning: String?
 
-    /// A Google Mail link, which goes stale whenever the draft is saved (its autosave included).
-    public var hasGmailLink: Bool { link?.contains("mail.google.com") == true }
+    /// A Google Mail or new Outlook (M365) link, which gets a new ID whenever the draft is saved (its autosave,
+    /// `update_draft`, Thunderbird or the web app), so it's never kept: `refresh_draft` first. Other links
+    /// (`outlook.office.com` …) open as they are.
+    public var linkGoesStale: Bool {
+        guard let link = link?.lowercased() else { return false }
+        return link.contains("mail.google.com") || link.contains("outlook.cloud.microsoft")
+    }
 }
 
 public enum Card: Sendable, Hashable {

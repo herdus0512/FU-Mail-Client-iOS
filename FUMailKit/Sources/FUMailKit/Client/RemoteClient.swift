@@ -531,7 +531,7 @@ public final class RemoteClient {
     }
 
     /// Open in browser on a draft card: the link to open, or nil (no link, or the draft is gone). A
-    /// Google Mail link goes stale whenever the draft is saved, so the Mac fetches the draft again
+    /// Google Mail or new Outlook (M365) link goes stale whenever the draft is saved, so the Mac fetches the draft again
     /// first (`refresh_draft`): this waits until the card has been busy and isn't any more, or the
     /// card changed, at most `timeout`, or `noBusyAfter` when it never goes busy (a Mac before 3.4.0),
     /// and then gives the card's link as it is by then. Other links come back at once.
@@ -543,7 +543,7 @@ public final class RemoteClient {
             return card
         }
         guard let before = draft(), before.gone != true else { return nil }
-        guard before.hasGmailLink else { return before.link.flatMap(URL.init(string:)) }
+        guard before.linkGoesStale else { return before.link.flatMap(URL.init(string:)) }
         cardAction(.refreshDraft, on: messageID, in: id)
         let clock = ContinuousClock()
         let started = clock.now

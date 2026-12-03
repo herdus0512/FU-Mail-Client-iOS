@@ -11,7 +11,7 @@ and this shows the same conversations and cards. For personal use: installed thr
 - **iOS 27 and later**, iPhone and iPad. SwiftUI, SF Mono for the chat and cards (the standard iOS
   font where you type: the message bar and search), no third-party code.
 
-> **Status: 6.4.0, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
+> **Status: 6.4.1, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
 > conversations, the chat, every card with its buttons (mail,
 > drafts, events, notes, CRM, tasks) and the draft editor, side by side on the iPad in landscape. See
 > [docs/PLAN.md](docs/PLAN.md) and [Versions](#versions).
@@ -169,17 +169,18 @@ can't be checked right now. The connection indicator shows Connected, Connecting
     Summary when the server supports HTML; the tab is this device's own, starting at Original, and
     only fetches the HTML or writes the summary when the card has none yet), Expand all / Fold
     older, Show full text, Reply, Reply all (only when it reaches someone more), Add to note, Add
-    task (with Google Tasks) and Open in browser.
+    task (with Google Tasks) and Open in browser (the newest message).
     A thread from the archive is read-only: no Reply or Reply all.
-    The copy icon beside an open message's date copies one of its addresses (From, To, Cc), or all of them.
+    The copy icon beside an open message's date copies one of its addresses (From, To, Cc), or all of them;
+    beside it, ↗ opens that message in the browser (M365 and Gmail, with FU Mail 6.7.4 or later on the Mac).
     A calendar email has a blue **Invite**, **Response**, **Cancelled** or **Calendar** badge, in lists and threads.
     An unsent draft in the thread has an orange **Draft** label (FU Mail 6.1.1 and later); then Reply and
     Reply all ask first: **Edit draft** opens the newest one, **Write another** writes a new reply.
     **Delete** (when the email's server can, e.g. Thunderbird-MCP) moves the opened email to Trash
     after a "Move this email to Trash?" confirmation; the card then says "Moved to Trash." instead of
     its buttons.
-  - **Drafts:** tap a row to open it; Edit and Open in browser on a draft. A Google Mail draft's
-    link changes whenever the draft is saved, so Open in browser first has the Mac fetch the draft
+  - **Drafts:** tap a row to open it; Edit and Open in browser on a draft. A Google Mail or new
+    Outlook (`outlook.cloud.microsoft`) draft's link changes whenever the draft is saved, so Open in browser first has the Mac fetch the draft
     again (a spinner on the button, a few seconds at most) and opens its current link; other links
     open at once. A draft that was sent or deleted says so instead of offering either button.
     When the mail server warned about saving the draft (say, a new body replaced a signature added
@@ -260,6 +261,7 @@ one counts this app's own fixes.
 
 | Version | Date | What changed |
 | ------- | ---- | ------------ |
+| 6.4.1 | 2026-12-04 | **Open in browser per message:** each open message in a thread has ↗ (beside the copy icon) when the Mac sends its own `link` (M365, Gmail; FU Mail 6.7.4); the card's Open in browser still opens the newest. **M365 drafts** (`outlook.cloud.microsoft`) get a new link on every save (Thunderbird-MCP 1.5.1), so Open in browser fetches the draft again first (`refresh_draft`), as for Google Mail; `outlook.office.com` and other links open at once. Matches the Mac 6.7.4 and Android 6.3.2. |
 | 6.4.0 | 2026-12-03 | **Faster reconnects and long chats:** reconnecting skips chats whose `changedAt` (or `updatedAt`) is unchanged, fetches only new messages of changed ones (`?after=`, replacing the copy when an older Mac sends the whole chat), and the newest 30 of a chat that was busy, answering, empty or changed in place. A chat is fetched at its newest 30 messages; **Show earlier messages** fetches 30 more at a time (`?before=`, `hasMore`), and a history search result older than those is fetched back to. Thread cards keep their **Original \| HTML \| Summary** tab on this device only, fetching the HTML or writing the summary only when the card has none yet. Matches the Android app 6.3.0. |
 | 6.3.0 | 2026-12-02 | **Offline Gemma summaries:** the long-press quick looks' **Summarise & Speak** uses offline Gemma 3 1B (CoreML, Neural Engine) when it's downloaded and **Offline Gemma summary** is on, before Apple Intelligence; the card says which model wrote it. The model (`group.com.h3rdus.fuapp/LLM/`, ~610 MB, downloaded only from Settings → **Offline Summary**) and the switch are shared with FU Memo; prepared per app. Prompts now put the lines before the instruction. |
 | 6.2.2 | 2026-11-30 | **Archive App Group entitlements:** `make archive` now attaches `Support/FUMail.entitlements` and `archived-expanded-entitlements.xcent` to the unsigned archive so TestFlight exports embed `group.com.h3rdus.fuapp` without needing a registered development device. |

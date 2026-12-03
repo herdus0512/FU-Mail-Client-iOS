@@ -299,6 +299,7 @@ private struct MessageView: View {
     var onDownloadAttachment: (EmailAttachment) -> Void
     /// "Address copied" for a moment after copying.
     @State private var copied: String?
+    @Environment(\.openURL) private var openURL
 
     private static func formattedSize(_ bytes: Int?) -> String? {
         guard let bytes, bytes > 0 else { return nil }
@@ -321,6 +322,13 @@ private struct MessageView: View {
                 Spacer(minLength: 8)
                 Text(CardDates.full(message.received)).appFont(.caption).foregroundStyle(.secondary)
                 CopyAddressesMenu(addresses: CopyableAddresses(message)) { copied = $0 }
+                // This message in the web app (M365, Gmail), as on the Mac and Android; the card's own Open
+                // in browser opens the newest.
+                if let url = message.browserURL {
+                    Button { openURL(url) } label: { Image(systemName: "arrow.up.right.square") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Open this email in browser")
+                }
                 if canFold {
                     Button(action: onFold) { Image(systemName: "chevron.up") }
                         .buttonStyle(.borderless)

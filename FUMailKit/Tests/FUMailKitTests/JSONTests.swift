@@ -286,10 +286,42 @@ struct JSONTests {
         #expect(try decode(SearchHit.self, "{\(base)}").messageID == nil)  // a Mac before 3.3.0
     }
 
+    @Test func aThreadMessageHasItsOwnLinkWhenTheServerSendsOne() throws {
+        let base = try fixture("thread-message.json")
+        guard case .thread(let plain) = try decode(ChatMessage.self, base).card else { Issue.record("not a thread"); return }
+        #expect(plain.messages.allSatisfy { $0.link == nil && $0.browserURL == nil })  // other accounts, or an older Mac
+        #expect(plain.link == "https://mail.google.com/x")  // the card's own, for its Open in browser
+
+        let linked = base.replacingOccurrences(of: #""body":"Hi""#,
+                                               with: #""body":"Hi","link":"https://outlook.cloud.microsoft/mail/id/AAk1""#)
+        guard case .thread(let card) = try decode(ChatMessage.self, linked).card else { Issue.record("not a thread"); return }
+        let message = try #require(card.messages.first { $0.link != nil })
+        #expect(message.browserURL?.absoluteString == "https://outlook.cloud.microsoft/mail/id/AAk1")
+        #expect(try json(message).contains(#""link":"https://outlook.cloud.microsoft/mail/id/AAk1""#))
+
+        let empty = base.replacingOccurrences(of: #""body":"Hi""#, with: #""body":"Hi","link":" ""#)
+        guard case .thread(let blank) = try decode(ChatMessage.self, empty).card else { Issue.record("not a thread"); return }
+        #expect(blank.messages.allSatisfy { $0.browserURL == nil })  // an empty link shows no button
+    }
+
+    @Test func gmailAndNewOutlookDraftLinksGoStale() throws {
+        func draft(_ link: String?) throws -> DraftCard {
+            let field = link.map { #","link":"\#($0)""# } ?? ""
+            return try decode(DraftCard.self, #"{"server":"m365-mcp","draftID":"d","to":[],"cc":[],"bcc":[],"subject":"S","body":"B","isReply":false\#(field)}"#)
+        }
+        #expect(try draft("https://mail.google.com/mail/u/0/#drafts?compose=abc").linkGoesStale)
+        #expect(try draft("https://outlook.cloud.microsoft/mail/drafts/id/AAk1").linkGoesStale)
+        #expect(try draft("https://OUTLOOK.CLOUD.MICROSOFT/mail/drafts/id/AAk1").linkGoesStale)  // any case
+        #expect(try draft("https://Mail.Google.com/d").linkGoesStale)
+        #expect(try !draft("https://outlook.office.com/mail/drafts/id/AAk1").linkGoesStale)  // opens as it is
+        #expect(try !draft("https://example.com/drafts/1").linkGoesStale)
+        #expect(try !draft(nil).linkGoesStale)
+    }
+
     @Test func aDraftCardSaysWhenItsDraftIsGone() throws {
         let fields = #""server":"gmail-mcp","draftID":"r-1","to":[],"cc":[],"bcc":[],"subject":"S","body":"B","isReply":false,"link":"https://mail.google.com/d""#
         let there = try decode(DraftCard.self, "{\(fields)}")
-        #expect(there.gone == nil && there.hasGmailLink)
+        #expect(there.gone == nil && there.linkGoesStale)
         #expect(try decode(DraftCard.self, "{\(fields),\"gone\":true}").gone == true)
         #expect(!(try json(there)).contains("gone"))  // left out unless set
         #expect(there.warning == nil)  // a Mac before 3.7.0, or nothing to warn about

@@ -352,6 +352,36 @@ struct ClientTests {
         client.close()
     }
 
+    @Test func aNewOutlookDraftIsFetchedAgainAndItsNewLinkOpened() async {
+        // Thunderbird-MCP 1.5.1: an M365 draft gets a new ID on every save, as Google Mail's does.
+        let client = await clientWithDraft(link: "https://outlook.cloud.microsoft/mail/drafts/id/OLD")
+        let desktop = self.desktop
+        let message = draftMessage(link: "https://outlook.cloud.microsoft/mail/drafts/id/NEW")
+        Task { @MainActor in
+            await eventually("refresh_draft sent") { self.refreshesSent == 1 }
+            desktop.push(#"{"type":"busy","messageID":"\#(id("D1"))","busy":true}"#)
+            try? await Task.sleep(for: .milliseconds(200))
+            desktop.push(#"{"type":"message_updated","conversationID":"\#(id("C1"))","message":\#(message)}"#)
+            desktop.push(#"{"type":"busy","messageID":"\#(id("D1"))","busy":false}"#)
+        }
+        let link = await client.draftLinkToOpen(on: id("D1"), in: id("C1"), noBusyAfter: .seconds(3))
+        #expect(link?.absoluteString == "https://outlook.cloud.microsoft/mail/drafts/id/NEW")
+        #expect(refreshesSent == 1)
+        client.close()
+    }
+
+    @Test func aGoneNewOutlookDraftOpensNothingAfterItsRefresh() async {
+        let client = await clientWithDraft(link: "https://outlook.cloud.microsoft/mail/drafts/id/OLD")
+        let desktop = self.desktop
+        let gone = draftMessage(link: "https://outlook.cloud.microsoft/mail/drafts/id/OLD", gone: true)
+        Task { @MainActor in
+            await eventually("refresh_draft sent") { self.refreshesSent == 1 }
+            desktop.push(#"{"type":"message_updated","conversationID":"\#(id("C1"))","message":\#(gone)}"#)
+        }
+        #expect(await client.draftLinkToOpen(on: id("D1"), in: id("C1"), noBusyAfter: .seconds(3)) == nil)
+        client.close()
+    }
+
     @Test func aMacThatNeverGoesBusyIsWaitedForBriefly() async {
         let client = await clientWithDraft(link: "https://mail.google.com/old")
         let started = Date.now
