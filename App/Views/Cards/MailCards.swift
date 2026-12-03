@@ -84,7 +84,7 @@ private struct EmailRow: View {
 
 // MARK: - Thread
 
-/// An email or thread: newest first, folded by the Mac's rule, with Original | Summary and the buttons.
+/// An email or thread: newest first, folded by the Mac's rule, with Original | (HTML |) Summary and the buttons.
 struct ThreadCardView: View {
     var card: ThreadCard
     var scope: CardScope
@@ -92,6 +92,11 @@ struct ThreadCardView: View {
 
     private var archived: Bool { card.archived == true }
     @State private var confirmDelete = false
+    /// Original | HTML | Summary: this device's own (as on the Mac and Android), not the Mac's `side` /
+    /// `showingHTML`. Choosing one sends only what fetches the HTML or writes the summary when missing.
+    @State private var tab: ThreadCard.HeaderTab = .original
+    private var shownTab: ThreadCard.HeaderTab { card.shownTab(tab) }
+    private var onSummary: Bool { shownTab == .summary }
     /// Reply on a thread with a draft: asked first, while the card stays as it was.
     @State private var asking: ThreadDraftQuestion?
     private var current: Bool { scope.connected && scope.outOfDate == nil }
@@ -121,29 +126,23 @@ struct ThreadCardView: View {
             .padding(.bottom, 6)
 
             SegmentedChoice(options: card.headerTabs.map { ($0, $0.label) },
-                            selection: Binding(get: { card.activeHeaderTab }, set: { tab in
-                                switch tab {
-                                case .original:
-                                    if card.side != .original { scope.act(.setSide(.original)) }
-                                    if card.showingHTML == true { scope.act(.showHTML(on: false)) }
-                                case .html:
-                                    if card.side != .original { scope.act(.setSide(.original)) }
-                                    if card.showingHTML != true { scope.act(.showHTML(on: true)) }
-                                case .summary:
-                                    if card.side != .summary { scope.act(.setSide(.summary)) }
-                                }
+                            selection: Binding(get: { shownTab }, set: { chosen in
+                                tab = chosen
+                                card.actions(selecting: chosen).forEach(scope.act)
                             }))
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
 
-            switch card.side {
-            case .original:
+            if onSummary {
+                Divider()
+                SummaryView(summary: card.summary) { scope.act(.summarize(again: true)) }
+            } else {
                 ForEach(card.newestFirst) { message in
                     Divider()
                     if card.isOpen(message) {
                         let emailID = message.id.isEmpty ? card.ref.idString : message.id
                         MessageView(message: message,
-                                    showingHTML: card.showingHTML == true,
+                                    showingHTML: shownTab == .html,
                                     canDownloadAttachments: card.offersAttachmentDownload,
                                     busy: scope.busy,
                                     canFold: card.canFoldAgain(message),
@@ -157,9 +156,6 @@ struct ThreadCardView: View {
                         FoldedMessage(message: message) { scope.act(.toggleFold(emailID: message.id)) }
                     }
                 }
-            case .summary:
-                Divider()
-                SummaryView(summary: card.summary) { scope.act(.summarize(again: true)) }
             }
 
             if card.deleted == true {
@@ -190,7 +186,7 @@ struct ThreadCardView: View {
                 case .foldOlder: Button("Fold older") { scope.act(.setAllUnfolded(false)) }
                 case nil: EmptyView()
                 }
-                if card.side == .original, card.canShowMore {
+                if !onSummary, card.canShowMore {
                     if scope.busy {
                         ProgressView().controlSize(.small)
                     } else {
@@ -220,7 +216,7 @@ struct ThreadCardView: View {
                 Button("Cancel", role: .cancel) {}
             }
             }
-            Text(card.side == .original
+            Text(!onSummary
                  ? "Original text from \(card.ref.server)\(archived ? " (archive, read-only)" : "")"
                  : "Written by an LLM")
                 .appFont(.caption2)

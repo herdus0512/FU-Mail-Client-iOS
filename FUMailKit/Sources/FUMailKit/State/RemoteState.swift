@@ -75,6 +75,16 @@ public enum OutOfDate: Equatable, Sendable {
     }
 }
 
+/// How a loaded chat is fetched again after reconnecting (`RemoteState.refetchPlan`).
+public enum Refetch: Equatable, Sendable {
+    /// Unchanged over there and nothing was happening in it: the copy here stands.
+    case skip
+    /// A message was added: only the messages after the newest one here (`?after=`).
+    case newer
+    /// Active, empty, or changed in place: its newest page again (`?limit=`).
+    case full
+}
+
 /// Something the client has to fetch after applying an event.
 public enum Effect: Equatable, Sendable { case refreshList, refreshInfo }
 
@@ -99,6 +109,12 @@ public struct RemoteState: Equatable, Sendable {
     public var outOfDate: [Conversation.ID: OutOfDate] = [:]
     /// The Mac's slash commands, for suggestions while typing.
     public var commands: [Command] = []
+    /// Chats with older messages over there than the ones here ("Show earlier messages").
+    public var moreMessages: Set<Conversation.ID> = []
+    /// Chats whose earlier page is being fetched.
+    public var loadingEarlier: Set<Conversation.ID> = []
+    /// Each chat's `changedAt` from the last list, from a Mac that sends it.
+    public var changedAt: [Conversation.ID: Date] = [:]
 
     public init() {}
 
@@ -117,6 +133,40 @@ public struct RemoteState: Equatable, Sendable {
     /// out of date, and not busy.
     public func canAct(on messageID: ChatMessage.ID, in id: Conversation.ID) -> Bool {
         connection.connected && outOfDate[id] == nil && !busyMessages.contains(messageID)
+    }
+
+    /// Something is happening in it: an answer being written, or a card busy.
+    public func isActive(_ id: Conversation.ID) -> Bool {
+        chatStatus[id] != nil || conversation(id)?.messages.contains { busyMessages.contains($0.id) } == true
+    }
+
+    /// After reconnecting: how each loaded chat in this state (the list just applied) is fetched again,
+    /// compared with `before` (the state before the list).
+    /// - Skipped: nothing was happening in it, it has messages here, and its `changedAt` (falling back to
+    ///   `updatedAt`) is unchanged.
+    /// - Its newest page in full (`?limit=`): one that was active (`busyMessages` only covers the messages
+    ///   returned, so `?after=` would leave older ones busy), one that's empty here (an empty chat made here
+    ///   isn't listed until used, and a 404 must still drop it), and one changed in place (`changedAt` moved
+    ///   while `updatedAt` didn't, or past it: a card action, a placeholder replaced, a summary filled in),
+    ///   which `?after=` wouldn't bring.
+    /// - Otherwise only its newer messages (`?after=`).
+    public func refetchPlan(before: RemoteState) -> [Conversation.ID: Refetch] {
+        var plan: [Conversation.ID: Refetch] = [:]
+        for conversation in conversations where !unloaded.contains(conversation.id) {
+            let id = conversation.id
+            guard let old = before.conversation(id), !conversation.messages.isEmpty else {
+                plan[id] = .full
+                continue
+            }
+            let wasChanged = before.changedAt[id] ?? old.updatedAt
+            let nowChanged = changedAt[id] ?? conversation.updatedAt
+            let added = old.updatedAt != conversation.updatedAt
+            let changed = wasChanged != nowChanged
+            let inPlace = changed && (!added || nowChanged > conversation.updatedAt)
+            let active = before.isActive(id)
+            plan[id] = if !changed && !active { .skip } else if active || inPlace { .full } else { .newer }
+        }
+        return plan
     }
 
     /// Every loaded chat may be old: a refetch begins.
@@ -195,6 +245,9 @@ public struct RemoteState: Equatable, Sendable {
         conversations = list
         unloaded = unloaded.filter { ids.contains($0) }
         outOfDate = outOfDate.filter { ids.contains($0.key) }
+        moreMessages = moreMessages.filter { ids.contains($0) }
+        changedAt = Dictionary(items.compactMap { item in item.changedAt.map { (item.id, $0) } },
+                               uniquingKeysWith: { first, _ in first })
     }
 
     /// `GET /v1/conversations/{id}`: its messages and what's happening in it.
@@ -211,13 +264,52 @@ public struct RemoteState: Equatable, Sendable {
             if detail.busyMessages.contains(message.id) { busyMessages.insert(message.id) } else { busyMessages.remove(message.id) }
         }
         chatStatus[conversation.id] = detail.chatStatus
+        if detail.hasMore == true { moreMessages.insert(conversation.id) } else { moreMessages.remove(conversation.id) }
+    }
+
+    /// `GET /v1/conversations/{id}?after=<after>`: the messages added since, appended, with its title and
+    /// `updatedAt`. A Mac before paging ignores `?after=` and sends the whole chat, which always has `after`
+    /// itself (an answer to `?after=` never does): then it replaces the copy, as `setDetail`. Not "its first
+    /// message is already here": with only the newest page here, a whole chat starts with one this copy never
+    /// had. Nor "any of them is already here": one may have come as an event during the fetch. Busy marks are
+    /// set only for the messages it sent; whether there are earlier ones is unchanged.
+    public mutating func setNewer(_ detail: ConversationDetail, after: ChatMessage.ID) {
+        let id = detail.conversation.id
+        let returned = detail.conversation.messages
+        guard let index = conversations.firstIndex(where: { $0.id == id }), !returned.contains(where: { $0.id == after }) else {
+            setDetail(detail)
+            return
+        }
+        let known = Set(conversations[index].messages.map(\.id))
+        let added = returned.filter { !known.contains($0.id) }.map { typed[$0.id]?.applied(to: $0) ?? $0 }
+        conversations[index].messages += added
+        conversations[index].title = detail.conversation.title
+        conversations[index].updatedAt = detail.conversation.updatedAt
+        for message in added {
+            if detail.busyMessages.contains(message.id) { busyMessages.insert(message.id) } else { busyMessages.remove(message.id) }
+        }
+        chatStatus[id] = detail.chatStatus
+    }
+
+    /// `GET /v1/conversations/{id}?before=<oldest here>&limit=`: older messages, put first (only those not
+    /// here already). "Show earlier messages" stays while the Mac says there are more and this page brought
+    /// something new.
+    public mutating func setEarlier(_ detail: ConversationDetail, in id: Conversation.ID) {
+        loadingEarlier.remove(id)
+        guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        let known = Set(conversations[index].messages.map(\.id))
+        let older = detail.conversation.messages.filter { !known.contains($0.id) }.map { typed[$0.id]?.applied(to: $0) ?? $0 }
+        conversations[index].messages.insert(contentsOf: older, at: 0)
+        for message in older where detail.busyMessages.contains(message.id) { busyMessages.insert(message.id) }
+        if detail.hasMore == true, !older.isEmpty { moreMessages.insert(id) } else { moreMessages.remove(id) }
     }
 
     /// A fetch's answer, then its chat's events that came while it was open, in order (the answer may be
-    /// older than them), and only then the chat counts as up to date.
-    public mutating func setDetail(_ detail: ConversationDetail, reapplying events: [APIEvent]) {
+    /// older than them), and only then the chat counts as up to date. With `after`, the answer is to
+    /// `?after=` (`setNewer`).
+    public mutating func setDetail(_ detail: ConversationDetail, after: ChatMessage.ID? = nil, reapplying events: [APIEvent]) {
         let id = detail.conversation.id
-        setDetail(detail)
+        if let after { setNewer(detail, after: after) } else { setDetail(detail) }
         for event in events {
             if event.type == "busy" {
                 // Recorded whichever chat it's for: only this chat's is older than what's shown.
@@ -256,6 +348,9 @@ public struct RemoteState: Equatable, Sendable {
         unloaded.remove(id)
         chatStatus[id] = nil
         outOfDate[id] = nil
+        moreMessages.remove(id)
+        loadingEarlier.remove(id)
+        changedAt[id] = nil
     }
 
     public mutating func rename(_ id: Conversation.ID, to title: String) {

@@ -159,28 +159,41 @@ public struct ConversationListItem: Codable, Sendable, Equatable {
     public var id: Conversation.ID
     public var title: String
     public var createdAt: Date
+    /// When the last message was added.
     public var updatedAt: Date
+    /// When anything in it last changed, card updates included (`updatedAt` moves only when a message is
+    /// added). nil from a Mac that doesn't send it: `updatedAt` stands in. Compared after reconnecting to skip
+    /// unchanged chats (`RemoteState.refetchPlan`).
+    public var changedAt: Date?
 
-    public init(id: Conversation.ID, title: String, createdAt: Date, updatedAt: Date) {
+    public init(id: Conversation.ID, title: String, createdAt: Date, updatedAt: Date, changedAt: Date? = nil) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.changedAt = changedAt
     }
 }
 
-/// One conversation with its messages, and what's happening in it.
+/// One conversation with its messages, and what's happening in it: `GET /v1/conversations/{id}`, with
+/// `?limit=` (its newest page), `?after=` (only newer messages) or `?before=…&limit=` (an earlier page).
 public struct ConversationDetail: Codable, Sendable {
     public var conversation: Conversation
     public var chatStatus: String?
     public var answering: Bool
+    /// Only among the messages returned.
     public var busyMessages: [ChatMessage.ID]
+    /// Older messages than these were left out (`?limit=`, `?before=`). nil from a Mac before paging, or
+    /// for `?after=`.
+    public var hasMore: Bool?
 
-    public init(conversation: Conversation, chatStatus: String?, answering: Bool, busyMessages: [ChatMessage.ID]) {
+    public init(conversation: Conversation, chatStatus: String?, answering: Bool, busyMessages: [ChatMessage.ID],
+                hasMore: Bool? = nil) {
         self.conversation = conversation
         self.chatStatus = chatStatus
         self.answering = answering
         self.busyMessages = busyMessages
+        self.hasMore = hasMore
     }
 }
 

@@ -52,6 +52,12 @@ public final class RemoteClient {
     @ObservationIgnored private var retries: [Conversation.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var refetch: Task<Void, Never>?
     @ObservationIgnored private let retryPauses: [Duration]
+    /// Out-of-date chats to fetch only their newer messages (`?after=`), from this round's resync plan; any
+    /// other gets its newest page.
+    @ObservationIgnored private var newerOnly: Set<Conversation.ID> = []
+
+    /// Messages per page of a chat (`?limit=`), as the Mac's.
+    public static let pageLimit = 30
 
     public var display: String { transport.display }
 
@@ -158,6 +164,8 @@ public final class RemoteClient {
             failed = true
             update { $0.connection.problem = Problems.describe(error, url: display).message }
         }
+        // What each loaded chat was like before the list, to see which changed over there.
+        let before = state
         // On its own, so a failure below doesn't leave old suggestions showing.
         async let commands: Void = refreshCommands()
         do {
@@ -167,8 +175,11 @@ public final class RemoteClient {
             try await info
             state.connection.problem = nil
             try await list
-            // The chats already open here (the list says which are still there), all at once too.
-            if let failure = await refetchLoaded() { report(failure) }
+            // The chats already open here (the list says which are still there and which changed), all at
+            // once too.
+            let plan = state.refetchPlan(before: before)
+            newerOnly.formUnion(plan.filter { $0.value == .newer }.keys)
+            if let failure = await refetchLoaded(plan: plan) { report(failure) }
             let openEditors = try await editors
             update { $0.setEditors(openEditors) }
         } catch {
@@ -184,6 +195,7 @@ public final class RemoteClient {
     /// A new round: what's being fetched from before it may be old, and so may the events recorded for it.
     private func startRound() {
         round += 1
+        newerOnly = []
         for number in fetches.keys { fetches[number]?.events = [] }
         stopUpdating()
     }
@@ -220,23 +232,26 @@ public final class RemoteClient {
             for pause in pauses {
                 try? await Task.sleep(for: pause)
                 guard !Task.isCancelled, state.outOfDate[id] != nil else { return }
-                try? await fetchConversation(id)
+                try? await fetchConversation(id, newer: newerOnly.contains(id))
                 guard !Task.isCancelled, state.outOfDate[id] != nil else { return }
             }
             update { $0.outOfDate[id] = .failed }
         }
     }
 
-    /// Every loaded conversation again. One that can't be fetched is left as it was (and out of date; with
+    /// Every loaded conversation again, as `plan` says (without one, each one's newest page): an unchanged
+    /// one is up to date as it is. One that can't be fetched is left as it was (and out of date; with
     /// `retrying`, tried again from here), and the rest still are. Returns the first failure.
     @discardableResult
-    private func refetchLoaded(retrying: Bool = false) async -> Error? {
+    private func refetchLoaded(plan: [Conversation.ID: Refetch] = [:], retrying: Bool = false) async -> Error? {
         let open = state.conversations.map(\.id).filter { !state.unloaded.contains($0) }
+        for id in open where plan[id] == .skip { update { $0.outOfDate[id] = nil } }
         return await withTaskGroup(of: Error?.self) { group in
-            for id in open {
+            for id in open where plan[id] != .skip {
+                let newer = plan[id] == .newer
                 group.addTask {
                     do {
-                        try await self.fetchConversation(id)
+                        try await self.fetchConversation(id, newer: newer)
                         return nil
                     } catch {
                         if retrying, !Task.isCancelled { await self.startRetries(id) }
@@ -271,22 +286,25 @@ public final class RemoteClient {
         update { $0.setList(items) }
     }
 
-    /// A conversation's messages. An empty chat made here isn't saved over there until it's used, so a
+    /// A conversation's newest page (`?limit=`), or with `newer` only the messages after the newest one here
+    /// (`?after=`). An empty chat made here isn't saved over there until it's used, so a
     /// Mac that restarted no longer has it: it's dropped (a new chat would only give it back, and sending
     /// in it fails).
     ///
     /// An answer is shown, its chat's events since the fetch began are applied over it, and the chat counts
     /// as up to date, all at once. One from before a reconnect, config_changed or the background isn't
     /// shown (the chat is fetched again), nor one that started before another that's been shown.
-    private func fetchConversation(_ id: Conversation.ID) async throws {
+    private func fetchConversation(_ id: Conversation.ID, newer: Bool = false) async throws {
         while !closed {
             try Task.checkCancellation()
             lastFetch += 1
             let number = lastFetch
             fetches[number] = OpenFetch(id: id, round: round)
+            let after = newer && !state.unloaded.contains(id) ? state.conversation(id)?.messages.last?.id : nil
+            let query = after.map { "after=\($0.uuidString)" } ?? "limit=\(Self.pageLimit)"
             let answer: Result<ConversationDetail, Error>
             do {
-                answer = .success(try await get(ConversationDetail.self, "/v1/conversations/\(id.uuidString)"))
+                answer = .success(try await get(ConversationDetail.self, "/v1/conversations/\(id.uuidString)?\(query)"))
             } catch {
                 answer = .failure(error)
             }
@@ -301,7 +319,7 @@ public final class RemoteClient {
             switch answer {
             case .success(let detail):
                 shownFetch[id] = number
-                update { $0.setDetail(detail, reapplying: fetch.events) }
+                update { $0.setDetail(detail, after: after, reapplying: fetch.events) }
             case .failure(let problem as RemoteProblem) where problem.kind == .notFound && state.isEmptyChat(id):
                 update { $0.removeConversation(id) }  // checked just now: nothing can have arrived in between
             case .failure(let error):
@@ -362,6 +380,24 @@ public final class RemoteClient {
             run { try await self.fetchConversation(id) }
         } else if !fetches.values.contains(where: { $0.id == id && $0.round == round }) {
             startRetries(id, atOnce: true)
+        }
+    }
+
+    /// "Show earlier messages": the page before the oldest message here (`?before=…&limit=`), put first. Not
+    /// while one is on its way, or when the Mac said there are no more. If the chat was fetched again
+    /// meanwhile (its oldest message changed), the page is dropped: it may not join up.
+    public func loadEarlierMessages(_ id: Conversation.ID) {
+        guard state.moreMessages.contains(id), !state.loadingEarlier.contains(id), !state.unloaded.contains(id),
+              let oldest = state.conversation(id)?.messages.first?.id else { return }
+        update { $0.loadingEarlier.insert(id) }
+        run {
+            defer { self.update { $0.loadingEarlier.remove(id) } }
+            let detail = try await self.get(ConversationDetail.self,
+                                            "/v1/conversations/\(id.uuidString)?before=\(oldest.uuidString)&limit=\(Self.pageLimit)")
+            self.update { state in
+                guard state.conversation(id)?.messages.first?.id == oldest else { return }
+                state.setEarlier(detail, in: id)
+            }
         }
     }
 

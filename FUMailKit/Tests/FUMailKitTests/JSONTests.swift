@@ -409,7 +409,7 @@ struct JSONTests {
         #expect(plain.canShowHTML == nil && plain.showingHTML == nil)
         #expect(plain.messages.first?.bodyHTML == nil)
         #expect(plain.headerTabs == [.original, .summary])
-        #expect(plain.activeHeaderTab == .original)
+        #expect(plain.shownTab(.html) == .original)
 
         let htmlMessage = base
             .replacingOccurrences(of: #""card":{"thread":{"_0":{"#, with: #""card":{"thread":{"_0":{"canShowHTML":true,"showingHTML":true,"#)
@@ -419,23 +419,16 @@ struct JSONTests {
         #expect(htmlCard.showingHTML == true)
         #expect(htmlCard.messages.first?.bodyHTML == #"<p>Hi <a href="https://example.com">link</a></p>"#)
         #expect(htmlCard.headerTabs == [.original, .html, .summary])
-        #expect(htmlCard.activeHeaderTab == .html)
+        #expect(htmlCard.shownTab(.html) == .html)
+        #expect(htmlCard.shownTab(.summary) == .summary)
 
-        htmlCard.showingHTML = false
-        #expect(htmlCard.activeHeaderTab == .original)
-        htmlCard.side = .summary
-        #expect(htmlCard.headerTabs == [.original, .html, .summary])
-        #expect(htmlCard.activeHeaderTab == .summary)
-
-        htmlCard.side = .original
-        htmlCard.showingHTML = true
         htmlCard.archived = true
         #expect(htmlCard.headerTabs == [.original, .summary])
-        #expect(htmlCard.activeHeaderTab == .original)
+        #expect(htmlCard.shownTab(.html) == .original)
         htmlCard.archived = nil
         htmlCard.deleted = true
         #expect(htmlCard.headerTabs == [.original, .summary])
-        #expect(htmlCard.activeHeaderTab == .original)
+        #expect(htmlCard.shownTab(.html) == .original)
 
         #expect(CardAction.showHTML(on: true).json.serialized() == #"{"action":"show_html","on":true}"#)
         #expect(CardAction.showHTML(on: false).json.serialized() == #"{"action":"show_html","on":false}"#)

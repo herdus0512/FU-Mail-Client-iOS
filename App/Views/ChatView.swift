@@ -99,6 +99,11 @@ private struct MessageList: View {
     /// earlier messages" adds more: laying out a whole long history (long emails) made opening and
     /// scrolling slow.
     @State private var limit = Self.page
+    /// The first message shown when an earlier page was asked of the Mac: kept in place when it arrives.
+    @State private var earlierAnchor: ChatMessage.ID?
+    /// A history search result older than the messages here: earlier pages are fetched until it's in. With
+    /// the oldest message when the last page was asked for, so a failed fetch isn't asked again and again.
+    @State private var seeking: (target: ChatMessage.ID, askedAt: ChatMessage.ID?)?
     private let bottom = "bottom"
     private static let page = 10
 
@@ -113,6 +118,10 @@ private struct MessageList: View {
         return messages
     }
 
+    /// The Mac has older messages than the ones here (a chat opens at its newest page).
+    private var moreOnMac: Bool { client.state.moreMessages.contains(conversationID) }
+    private var loadingEarlier: Bool { client.state.loadingEarlier.contains(conversationID) }
+
     var body: some View {
         let all = self.all
         let shown = all.suffix(limit)
@@ -124,21 +133,33 @@ private struct MessageList: View {
                 // end and show nothing until the chat was opened again. Showing only the newest
                 // messages keeps that cheap.
                 VStack(alignment: .leading, spacing: 12) {
-                    if earlier > 0 {
+                    if earlier > 0 || moreOnMac {
                         Button {
                             let firstShown = shown.first?.id
                             landing = nil  // you're reading back now
-                            limit += Self.page
-                            // Stay where you were: the earlier messages appear above it.
-                            if let firstShown {
-                                Task { proxy.scrollTo(firstShown, anchor: .top) }
+                            following = false
+                            if earlier > 0 {
+                                limit += Self.page
+                                // Stay where you were: the earlier messages appear above it.
+                                if let firstShown {
+                                    Task { proxy.scrollTo(firstShown, anchor: .top) }
+                                }
+                            } else {
+                                // All shown here: the Mac's earlier page, shown when it arrives (onChange below).
+                                earlierAnchor = firstShown
+                                client.loadEarlierMessages(conversationID)
                             }
                         } label: {
-                            Label("Show earlier messages (\(earlier))", systemImage: "chevron.up")
-                                .appFont(.subheadline, weight: .medium)
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 6) {
+                                Label(earlier > 0 ? "Show earlier messages (\(earlier))" : "Show earlier messages",
+                                      systemImage: "chevron.up")
+                                    .appFont(.subheadline, weight: .medium)
+                                if loadingEarlier { ProgressView().controlSize(.small) }
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .disabled(earlier == 0 && loadingEarlier)
                         .padding(.bottom, 4)
                     }
                     ForEach(shown) { message in
@@ -177,7 +198,14 @@ private struct MessageList: View {
                 if phase == .tracking || phase == .interacting { landing = nil }
                 if phase == .idle, landing == nil { following = atBottom }
             }
+            // Keyed on the newest message only: an earlier page put first doesn't move you.
             .onChange(of: messages.last?.id) { reveal(proxy) }
+            // An earlier page from the Mac arrived (or didn't): shown above where you were, or looked through
+            // for a search result.
+            .onChange(of: messages.first?.id) { earlierArrived(proxy) }
+            .onChange(of: loadingEarlier) { _, loading in
+                if !loading { earlierArrived(proxy) }
+            }
             // The message being landed on changed (placeholder → card, a card growing): its top again.
             .onChange(of: messages.last) {
                 if let landing, messages.last?.id == landing { proxy.scrollTo(landing, anchor: .top) }
@@ -219,8 +247,23 @@ extension MessageList {
     fileprivate func jump(_ proxy: ScrollViewProxy) {
         guard let jump = jumpTo, jump.conversationID == conversationID else { return }
         jumpTo = nil
-        let target = jump.messageID
-        guard let index = all.firstIndex(where: { $0.id == target }) else { return }
+        seek(jump.messageID, proxy)
+    }
+
+    /// Shows back to `target` and scrolls to it, asking the Mac for earlier pages while it isn't here yet.
+    /// An id in none of them is let go.
+    private func seek(_ target: ChatMessage.ID, _ proxy: ScrollViewProxy) {
+        guard let index = all.firstIndex(where: { $0.id == target }) else {
+            let oldest = all.first?.id
+            if moreOnMac, seeking?.askedAt != oldest || seeking?.target != target {
+                seeking = (target, oldest)
+                client.loadEarlierMessages(conversationID)
+            } else if !loadingEarlier {
+                seeking = nil
+            }
+            return
+        }
+        seeking = nil
         limit = max(limit, all.count - index)
         landing = nil
         following = false
@@ -232,6 +275,20 @@ extension MessageList {
             try? await Task.sleep(for: .seconds(1.5))
             if highlighted == target { highlighted = nil }
         }
+    }
+
+    /// The Mac's earlier page was put first (or its fetch ended): the search result looked for again, or
+    /// ten more shown above the message that was first, which stays where it was.
+    fileprivate func earlierArrived(_ proxy: ScrollViewProxy) {
+        if let seeking {
+            if !loadingEarlier { seek(seeking.target, proxy) }
+            return
+        }
+        guard let anchor = earlierAnchor, !loadingEarlier else { return }
+        earlierAnchor = nil
+        guard all.first?.id != anchor, let index = all.firstIndex(where: { $0.id == anchor }) else { return }
+        limit = all.count - index + Self.page
+        Task { proxy.scrollTo(anchor, anchor: .top) }
     }
 
     /// Something new at the bottom. What you just sent goes into view. The answer that follows (or a

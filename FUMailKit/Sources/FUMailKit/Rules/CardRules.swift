@@ -50,10 +50,20 @@ extension ThreadCard {
         offersHTMLTab ? [.original, .html, .summary] : [.original, .summary]
     }
 
-    public var activeHeaderTab: HeaderTab {
-        if side == .summary { return .summary }
-        if offersHTMLTab, showingHTML == true { return .html }
-        return .original
+    /// The tab shown when `selected` is this device's choice (each device keeps its own, starting at Original,
+    /// rather than following the Mac's `side` / `showingHTML`): HTML only while it's offered.
+    public func shownTab(_ selected: HeaderTab) -> HeaderTab {
+        selected == .html && !offersHTMLTab ? .original : selected
+    }
+
+    /// What choosing a tab here sends: only what fetches the HTML (`show_html`) or writes the summary
+    /// (`set_side`) when the card doesn't have it yet. The Mac keeps both on the card, for every device.
+    public func actions(selecting tab: HeaderTab) -> [CardAction] {
+        switch tab {
+        case .original: []
+        case .html: messages.contains { $0.bodyHTML == nil } ? [.showHTML(on: true)] : []
+        case .summary: summary == nil ? [.setSide(.summary)] : []
+        }
     }
 
     /// Whether attachments on this thread can be saved to the Mac's configured download folder.

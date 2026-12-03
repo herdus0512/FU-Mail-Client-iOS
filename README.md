@@ -11,7 +11,7 @@ and this shows the same conversations and cards. For personal use: installed thr
 - **iOS 27 and later**, iPhone and iPad. SwiftUI, SF Mono for the chat and cards (the standard iOS
   font where you type: the message bar and search), no third-party code.
 
-> **Status: 6.3.0, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
+> **Status: 6.4.0, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
 > conversations, the chat, every card with its buttons (mail,
 > drafts, events, notes, CRM, tasks) and the draft editor, side by side on the iPad in landscape. See
 > [docs/PLAN.md](docs/PLAN.md) and [Versions](#versions).
@@ -128,7 +128,10 @@ can't be checked right now. The connection indicator shows Connected, Connecting
   "Connected". Tap it for the address in use ("(via Home)" / "(via Tailscale)"), this device's name,
   the Mac's version and what's wrong. Problems also show in a banner across the top.
 - **The connection** is open only while the app is on screen. When it comes back, or the
-  connection drops, it reconnects (1 s, doubling up to 30 s) and fetches everything again.
+  connection drops, it reconnects (1 s, doubling up to 30 s) and fetches again only the chats that
+  changed: just their new messages (`?after=`), or the newest 30 for a chat that was busy or answering,
+  or changed in place (`changedAt`, from a Mac that sends it). A chat whose `changedAt` (else
+  `updatedAt`) is unchanged isn't fetched.
 
 ## Using it
 
@@ -143,10 +146,12 @@ can't be checked right now. The connection indicator shows Connected, Connecting
   on as typed (the list goes at the first space). The box and the searches are in SF Mono, like the
   rest of the app. (After sending, the box keeps the cursor but the list stays
   closed, so it doesn't cover the answer; tap the box again for it.) While the chat model works, its status shows above the box, with **Stop**.
-- **Long chats** open with their newest 10 messages; **Show earlier messages** at the top adds 10
-  more at a time.
-- **History search:** opening a result goes to the message that matched, showing earlier messages
-  back to it, and lights it up for a moment (with FU Mail 3.3.0 or later on the Mac).
+- **Long chats** are fetched at their newest 30 messages (`?limit=30`) and show the newest 10; **Show
+  earlier messages** at the top adds 10 more at a time, and fetches the Mac's next 30 (`?before=`)
+  once those here are all shown, while the Mac says there are more (`hasMore`).
+- **History search:** opening a result goes to the message that matched, fetching earlier pages
+  until it's there, showing earlier messages back to it, and lights it up for a moment (with FU Mail
+  3.3.0 or later on the Mac).
 - **The chat** follows new messages while you're at the bottom; scrolled up, it stays put and
   **Latest** jumps down. What you asked for yourself (an email opened from a list, a command, Add to
   note, Add task) is always shown when it arrives. **A new card lands at its top:** the Mac first
@@ -160,7 +165,9 @@ can't be checked right now. The connection indicator shows Connected, Connecting
 - **Cards** have the Mac's buttons:
   - **Lists:** tap a row to open it. An archive list (`/archive`) has **Show more (N left)**.
   - **Threads:** newest first, folded by the Mac's rule (your own replies fold too): tap a folded
-    message to open it, ⌃ to fold it again. Original | Summary (with Rewrite), Expand all / Fold
+    message to open it, ⌃ to fold it again. Original | Summary (with Rewrite; Original | HTML |
+    Summary when the server supports HTML; the tab is this device's own, starting at Original, and
+    only fetches the HTML or writes the summary when the card has none yet), Expand all / Fold
     older, Show full text, Reply, Reply all (only when it reaches someone more), Add to note, Add
     task (with Google Tasks) and Open in browser.
     A thread from the archive is read-only: no Reply or Reply all.
@@ -253,6 +260,7 @@ one counts this app's own fixes.
 
 | Version | Date | What changed |
 | ------- | ---- | ------------ |
+| 6.4.0 | 2026-12-03 | **Faster reconnects and long chats:** reconnecting skips chats whose `changedAt` (or `updatedAt`) is unchanged, fetches only new messages of changed ones (`?after=`, replacing the copy when an older Mac sends the whole chat), and the newest 30 of a chat that was busy, answering, empty or changed in place. A chat is fetched at its newest 30 messages; **Show earlier messages** fetches 30 more at a time (`?before=`, `hasMore`), and a history search result older than those is fetched back to. Thread cards keep their **Original \| HTML \| Summary** tab on this device only, fetching the HTML or writing the summary only when the card has none yet. Matches the Android app 6.3.0. |
 | 6.3.0 | 2026-12-02 | **Offline Gemma summaries:** the long-press quick looks' **Summarise & Speak** uses offline Gemma 3 1B (CoreML, Neural Engine) when it's downloaded and **Offline Gemma summary** is on, before Apple Intelligence; the card says which model wrote it. The model (`group.com.h3rdus.fuapp/LLM/`, ~610 MB, downloaded only from Settings → **Offline Summary**) and the switch are shared with FU Memo; prepared per app. Prompts now put the lines before the instruction. |
 | 6.2.2 | 2026-11-30 | **Archive App Group entitlements:** `make archive` now attaches `Support/FUMail.entitlements` and `archived-expanded-entitlements.xcent` to the unsigned archive so TestFlight exports embed `group.com.h3rdus.fuapp` without needing a registered development device. |
 | 6.2.1 | 2026-11-30 | **TTS & App Group fixes:** exact Swift counts in **Summarise & Speak**; signed Release archive with `Apple Distribution` so App Group entitlements are embedded for shared Kokoro/TTS config; dropped `systemInstruction` from Gemini Cloud TTS and trimmed the trailing EOS burst (`cleanTailArtifact`). |

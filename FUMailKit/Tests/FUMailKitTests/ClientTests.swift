@@ -47,10 +47,12 @@ final class FakeDesktop: DesktopTransport {
 
     private let message = #"{"id":"\#(id("FIRST"))","role":"user","text":"/unread","createdAt":"2026-11-13T08:00:00Z"}"#
 
-    func send(_ method: String, _ path: String, body: Data?) async throws -> Data {
+    func send(_ method: String, _ fullPath: String, body: Data?) async throws -> Data {
+        // Routed without the query: `?limit=` and `?after=` are answered with the whole chat.
+        let path = String(fullPath.prefix { $0 != "?" })
         let (status, wrongToken, commandsMissing, editors) = recorded.withLock { state in
-            state.requests.append("\(method) \(path)")
-            if let body { state.bodies.append("\(method) \(path) \(String(decoding: body, as: UTF8.self))") }
+            state.requests.append("\(method) \(fullPath)")
+            if let body { state.bodies.append("\(method) \(fullPath) \(String(decoding: body, as: UTF8.self))") }
             return (state.status, state.tokenSent != token, state.commandsMissing, state.editors)
         }
         if wrongToken { throw Problems.forStatus(401, reason: "Unauthorized", url: display) }

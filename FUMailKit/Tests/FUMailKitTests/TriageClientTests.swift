@@ -35,6 +35,11 @@ final class TriageDesktop: DesktopTransport {
         var held = false
         /// Holds back the (already written) answer to fetching the chat while it's true.
         var heldChat = false
+        /// Lists so far: each says every chat changed since the last, so reconnecting fetches them (unchanged
+        /// ones are skipped).
+        var lists = 0
+        /// Every request with its query (`requests` leaves it out).
+        var queried: [String] = []
         var stream: AsyncThrowingStream<StreamItem, Error>.Continuation?
     }
 
@@ -64,10 +69,14 @@ final class TriageDesktop: DesktopTransport {
     }
     func busy(_ on: Bool) { push(#"{"type":"busy","messageID":"\#(id("M1"))","busy":\#(on)}"#) }
 
-    func send(_ method: String, _ path: String, body: Data?) async throws -> Data {
+    func send(_ method: String, _ fullPath: String, body: Data?) async throws -> Data {
+        // Routed (and recorded) without the query: `?limit=` and `?after=` are answered with the whole chat.
+        let path = String(fullPath.prefix { $0 != "?" })
         let request = "\(method) \(path)" + (body.map { " " + String(decoding: $0, as: UTF8.self) } ?? "")
         let now = state.withLock { state in
             state.requests.append(request)
+            state.queried.append("\(method) \(fullPath)")
+            if "\(method) \(path)" == "GET /v1/conversations" { state.lists += 1 }
             if request == "GET /v1/conversations/\(id("C1").uuidString)" { state.chatFetches += 1 }
             return state
         }
@@ -86,7 +95,9 @@ final class TriageDesktop: DesktopTransport {
             if now.brokenInfo { throw Problems.forStatus(500, reason: "info broke", url: display) }
             answer = try fixture("info.json")
         case "GET /v1/conversations":
-            answer = "[\(chat.replacingOccurrences(of: c1, with: c0))}" + (now.unlisted ? "]" : ",\(chat)}]")
+            let listed = chat.replacingOccurrences(of: #""updatedAt":"2026-11-24T09:00:00Z""#,
+                                                   with: #""updatedAt":"2026-11-24T09:\#(String(format: "%02d", now.lists % 60)):00Z""#)
+            answer = "[\(listed.replacingOccurrences(of: c1, with: c0))}" + (now.unlisted ? "]" : ",\(listed)}]")
         case "GET /v1/conversations/\(c0)":
             if now.brokenFirstChat { throw Problems.forStatus(500, reason: "the first chat broke", url: display) }
             answer = detail(c0, now.firstChatHasCard ? message(now.card, "M0") : "")
