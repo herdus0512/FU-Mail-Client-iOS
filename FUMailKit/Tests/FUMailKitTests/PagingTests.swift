@@ -496,6 +496,24 @@ struct ThreadTabTests {
         #expect(card.actions(selecting: .summary) == [])  // already being written
     }
 
+    /// The summary's three states as the Mac (and the TUI's --serve, after 2.10.7) send them while the
+    /// Summary tab's summary is written.
+    @Test func theSummaryStatesDecodeAsTheServersSendThem() throws {
+        let writing = try decode(ThreadCard.Summary.self, #"{"text":"","state":{"writing":{}},"by":"local · gemma"}"#)
+        #expect(writing == ThreadCard.Summary(text: "", state: .writing, by: "local · gemma"))
+        let failed = try decode(ThreadCard.Summary.self, #"{"text":"","state":{"failed":{"_0":"The model timed out."}},"by":"local · gemma"}"#)
+        #expect(failed.state == .failed("The model timed out."))
+        let done = try decode(ThreadCard.Summary.self, #"{"text":"Bob asks about Q4.","state":{"done":{}},"by":""}"#)
+        #expect(done == ThreadCard.Summary(text: "Bob asks about Q4.", state: .done, by: ""))
+        // Any summary on the card, in whatever state, isn't asked for again by the tab (as on the Mac): a
+        // failed one has Try again (`summarize` with `again`).
+        var card = try thread()
+        for summary in [writing, failed, done] {
+            card.summary = summary
+            #expect(card.actions(selecting: .summary).isEmpty)
+        }
+    }
+
     @Test func theTabShownFallsBackFromHTMLWhenItIsntOffered() throws {
         var card = try thread()
         #expect(card.shownTab(.html) == .html)
