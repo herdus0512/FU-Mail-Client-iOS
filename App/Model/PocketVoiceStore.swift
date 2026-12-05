@@ -29,6 +29,23 @@ enum PocketVoiceStore {
         let version: String?
     }
 
+    private struct PronunciationItem: Decodable {
+        let word: String
+        let phonetic: String?
+    }
+
+    static var customPhonetics: [(word: String, phonetic: String)] {
+        guard let url = pocketDirectory?.appendingPathComponent("custom_pronunciations.json"),
+              let data = try? Data(contentsOf: url),
+              let items = try? JSONDecoder().decode([PronunciationItem].self, from: data)
+        else { return [] }
+        return items.compactMap { item in
+            let w = item.word.trimmingCharacters(in: .whitespacesAndNewlines)
+            let p = (item.phonetic ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!w.isEmpty && !p.isEmpty) ? (w, p) : nil
+        }
+    }
+
     static var installedManifestSummary: String? {
         guard let url = pocketDirectory?.appendingPathComponent("manifest.json"),
               let data = try? Data(contentsOf: url),

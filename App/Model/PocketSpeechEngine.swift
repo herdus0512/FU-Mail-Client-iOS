@@ -84,7 +84,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
     }
 
     func synthesizeChunks(for text: String) throws -> [[Float]] {
-        let chunks = PocketTokenizer.chunkText(text)
+        let normalized = PocketTextNormalizer.normalize(text, phonetics: PocketVoiceStore.customPhonetics)
+        let chunks = PocketTokenizer.chunkText(normalized).map(PocketTextNormalizer.cleanChunk).filter { !$0.isEmpty }
         var results: [[Float]] = []
         results.reserveCapacity(chunks.count)
         for chunk in chunks {
