@@ -29,18 +29,17 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         case problem(String)
     }
 
-    /// What the on-device model is asked for **Summarise** (the exact count is prepended by Swift). It comes
-    /// after the lines: a 1B model forgets an instruction placed above the text (FU-LLM-iOS docs/quality-2026-12.md).
+    /// Task-specific instruction placed after the numbered list so small on-device models stay grounded.
     public var summaryInstruction: String {
         switch self {
         case .restOfToday:
-            "Above is what's left on my calendar today (with the current time and total count). In one or two "
-                + "short, friendly sentences, each under 18 words, tell me which events block which times and when "
-                + "I'm free. Do not state a different count. Do not use Markdown, bullet points, or emojis. Don't invent anything."
+            "Answer for reading aloud using only the events listed above. State the exact count of remaining events "
+                + "and briefly read each one with its time and title. Do not invent events, times, or details. "
+                + "Do not use Markdown, bullet points, or emojis."
         case .pendingDrafts:
-            "Above are my unsent email drafts (with the exact total count). In one or two short, friendly "
-                + "sentences, each under 18 words, tell me who each draft is to and what the subject is. Do not "
-                + "state a different count. Do not use Markdown, bullet points, or emojis. Don't invent anything."
+            "Answer for reading aloud using only the drafts listed above. State the exact count of drafts "
+                + "and briefly describe each draft's recipient and subject. Do not invent drafts, recipients, or details. "
+                + "Do not use Markdown, bullet points, or emojis."
         }
     }
 
@@ -63,27 +62,41 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         summaryPrompt(summaryContent(for: answer, now: now, timeZone: timeZone, locale: locale))
     }
 
-    /// The numbered lines under the exact count (and current time for calendar), without the instruction. Offline
-    /// Gemma gets this and the instruction separately, so a cut for length takes from these lines, never the instruction.
+    /// Pre-counted, numbered structured list (`Total remaining events: N` or `Total drafts: N`) without the
+    /// instruction. Offline LFM2.5 gets this and the instruction separately, so any cut takes from the list, never the instruction.
     public func summaryContent(for answer: Answer, now: Date = .now, timeZone: TimeZone = .autoupdatingCurrent,
                                locale: Locale = .autoupdatingCurrent) -> String {
-        let rawLines = Self.lines(answer, timeZone: timeZone, locale: locale)
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .enumerated()
-            .map { "\($0.offset + 1). \($0.element)" }
-            .joined(separator: "\n")
-        var meta: [String] = []
         switch answer {
         case .card(.events(let card)):
-            let timeStyle = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
-            meta.append("Current time: \(now.formatted(timeStyle))")
-            meta.append("Total events: \(card.events.count)")
+            let timeStyle = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: timeZone)
+                .hour(.twoDigits(amPM: .omitted))
+                .minute(.twoDigits)
+            let rows = card.events.enumerated().map { index, event -> String in
+                let when = event.allDay
+                    ? "All day"
+                    : (event.start?.formatted(timeStyle) ?? "Scheduled")
+                let location = event.location.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+                    .map { " (\($0))" } ?? ""
+                return "\(index + 1). \(when) - \(event.title)\(location)"
+            }
+            return (["Total remaining events: \(card.events.count)"] + rows).joined(separator: "\n")
         case .card(.draftList(let card)):
-            meta.append("Total drafts: \(card.items.count)")
+            let rows = card.items.enumerated().map { index, draft -> String in
+                let first = draft.to.first.map { $0.name.flatMap { $0.isEmpty ? nil : $0 } ?? $0.email } ?? "(no recipient)"
+                let more = draft.to.count > 1 ? " +\(draft.to.count - 1)" : ""
+                let subject = draft.subject.isEmpty ? "(no subject)" : draft.subject
+                var line = "\(index + 1). To: \(first)\(more) | Subject: \(subject)"
+                if let snippet = draft.snippet?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                    let collapsed = snippet.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    let short = collapsed.count > 120 ? String(collapsed.prefix(120)) + "…" : collapsed
+                    line += " | Snippet: \(short)"
+                }
+                return line
+            }
+            return (["Total drafts: \(card.items.count)"] + rows).joined(separator: "\n")
         default:
-            break
+            return Self.lines(answer, timeZone: timeZone, locale: locale)
         }
-        return meta.isEmpty ? rawLines : meta.joined(separator: "\n") + "\n" + rawLines
     }
 
     /// Concise count-only summary for Siri / Shortcuts (`IntentDialog`).

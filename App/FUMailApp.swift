@@ -13,7 +13,7 @@ struct FUMailApp: App {
 
     init() {
         Self.styleTitles()
-        // Releases offline Gemma (~1.9 GB) in the background and on memory warnings; it never loads at launch.
+        // Releases offline LFM2.5 in the background and on memory warnings; it never loads at launch.
         GemmaSummaryEngine.installLifecycleObservers()
         PocketEngineCache.installLifecycleObservers()
     }

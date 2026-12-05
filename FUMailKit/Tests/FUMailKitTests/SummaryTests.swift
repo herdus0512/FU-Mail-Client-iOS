@@ -4,27 +4,29 @@ import Testing
 
 /// Summarise: what the on-device model is asked, and what's said (as the Android app).
 struct SummaryTests {
-    @Test func theInstructionsAskForElaborateQuickLookSummaries() throws {
-        #expect(QuickLook.restOfToday.summaryInstruction.contains("which events block which times"))
-        #expect(QuickLook.pendingDrafts.summaryInstruction.contains("who each draft is to and what the subject is"))
-        #expect(QuickLook.restOfToday.summaryInstruction.contains("each under 18 words"))
-        #expect(QuickLook.pendingDrafts.summaryInstruction.contains("Do not use Markdown, bullet points, or emojis."))
+    @Test func theInstructionsAskForStructuredQuickLookSummaries() throws {
+        #expect(QuickLook.restOfToday.summaryInstruction.contains("only the events listed above"))
+        #expect(QuickLook.restOfToday.summaryInstruction.contains("exact count of remaining events"))
+        #expect(QuickLook.pendingDrafts.summaryInstruction.contains("only the drafts listed above"))
+        #expect(QuickLook.pendingDrafts.summaryInstruction.contains("exact count of drafts"))
+        for kind in QuickLook.allCases {
+            #expect(kind.summaryInstruction.contains("Do not use Markdown, bullet points, or emojis."))
+        }
 
         let drafts = try decode(DraftListCard.self, #"{"items":[{"server":"tb","account":"work","draftID":"9","#
-                                + #""to":[{"name":"Bob","email":"bob@x"}],"subject":"Q4"}],"problems":[]}"#)
+                                + #""to":[{"name":"Bob","email":"bob@x"}],"subject":"Q4","snippet":"Please review attached"}],"problems":[]}"#)
         let prompt = QuickLook.pendingDrafts.summaryPrompt(for: .card(.draftList(drafts)))
-        #expect(prompt.contains("Total drafts: 1\n1. To Bob: Q4 (work)"))
+        #expect(prompt.contains("Total drafts: 1\n1. To: Bob | Subject: Q4 | Snippet: Please review attached"))
         #expect(!QuickLook.isEmpty(.card(.draftList(drafts))))
 
-        // The lines first, then a blank line and the instruction (a 1B model forgets one placed above the text).
+        // The lines first, then a blank line and the instruction (small models forget one placed above the text).
         let content = QuickLook.pendingDrafts.summaryContent(for: .card(.draftList(drafts)))
-        #expect(content == "Total drafts: 1\n1. To Bob: Q4 (work)")
+        #expect(content == "Total drafts: 1\n1. To: Bob | Subject: Q4 | Snippet: Please review attached")
         #expect(prompt == content + "\n\n" + QuickLook.pendingDrafts.summaryInstruction)
-        #expect(QuickLook.pendingDrafts.summaryInstruction.hasPrefix("Above are my unsent email drafts"))
-        #expect(QuickLook.restOfToday.summaryInstruction.hasPrefix("Above is what's left on my calendar"))
-        for kind in QuickLook.allCases {
-            #expect(kind.summaryInstruction.contains("Do not state a different count."))
-        }
+
+        let events = try decode(EventListCard.self, #"{"kind":{"days":{"_0":1}},"events":[{"server":"gcal","eventID":"1","title":"Standup","start":"2026-12-06T09:00:00Z","allDay":false,"location":"Room 2","organizedByMe":false,"recurring":false}],"problems":[],"duplicatesRemoved":0}"#)
+        let eventsContent = QuickLook.restOfToday.summaryContent(for: .card(.events(events)), timeZone: TimeZone(secondsFromGMT: 0)!)
+        #expect(eventsContent == "Total remaining events: 1\n1. 09:00 - Standup (Room 2)")
 
         let emptyDrafts = try decode(DraftListCard.self, #"{"items":[],"problems":[]}"#)
         #expect(QuickLook.isEmpty(.card(.draftList(emptyDrafts))))

@@ -1,11 +1,11 @@
 import Foundation
 
-/// The offline Gemma 3 1B summary model: `gemma3-1b-ios.zip` (built by FU-LLM-iOS) installed into
-/// `group.com.h3rdus.fuapp/LLM/`, shared with FU Memo. Unlike the Kokoro voice it's only downloaded when the user taps
+/// The offline LFM2.5 1.2B summary model: `lfm25-1.2b-ios.zip` (`v2.0.0`, built by FU-LLM-iOS) installed into
+/// `group.com.h3rdus.fuapp/LLM/`, shared with FU Memo. Unlike the voice it's only downloaded when the user taps
 /// Download in Settings. The bundle contract (functions, inputs, `manifest.json`) is in FU-LLM-iOS's README.
 enum GemmaModelStore {
-    static let bundleURL = URL(string: "https://tts.cooltym.net/gemma3-1b-ios.zip")!
-    /// The size of `gemma3-1b-ios.zip` v1.0.0, for progress when the server sends no Content-Length. Update it with the bundle.
+    static let bundleURL = URL(string: "https://tts.cooltym.net/lfm25-1.2b-ios.zip")!
+    /// The size of `lfm25-1.2b-ios.zip`, for progress when the server sends no Content-Length. Update it with the bundle.
     static let expectedDownloadBytes: Int64 = 607_128_060
     static let approximateDownloadSize = "~610 MB"
 
@@ -16,7 +16,7 @@ enum GemmaModelStore {
     static let installer = AppGroupBundleInstaller(
         folderName: "LLM",
         bundleURL: bundleURL,
-        requiredItems: ["Gemma3_1B.mlmodelc", "tokenizer.json", "tokenizer_config.json", "GEMMA_TERMS.txt", "manifest.json"],
+        requiredItems: ["LFM25_1_2B.mlmodelc", "tokenizer.json", "tokenizer_config.json", "manifest.json"],
         noun: "offline model",
         expectedBytes: expectedDownloadBytes
     )
@@ -24,7 +24,7 @@ enum GemmaModelStore {
     static var directory: URL? { installer.directory }
     static var isInstalled: Bool { installer.isInstalled }
 
-    /// Settings → "Offline Gemma summary". Per app (`UserDefaults.standard`), on by default, while the model
+    /// Settings → "Offline LFM2.5 summary". Per app (`UserDefaults.standard`), on by default, while the model
     /// files remain shared with FU Memo in `group.com.h3rdus.fuapp/LLM/`.
     static var useLocalLLM: Bool {
         get {
@@ -39,9 +39,11 @@ enum GemmaModelStore {
         let model: String
         let contextLength: Int
         let prefillChunk: Int
+        let vocabSize: Int?
         let lmHeadChunks: Int
         let bosTokenId: Int32
         let stopTokenIds: [Int32]
+        let chatFormat: String?
         let computePlan: String?
     }
 

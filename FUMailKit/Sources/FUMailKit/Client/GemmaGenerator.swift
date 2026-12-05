@@ -15,13 +15,16 @@ public struct GemmaGenerationConfig: Sendable, Equatable {
     public var bosTokenId: Int32
     public var stopTokenIds: Set<Int32>
     public var maxNewTokens: Int
+    public var chatFormat: String
 
-    public init(contextLength: Int, prefillChunk: Int, bosTokenId: Int32, stopTokenIds: Set<Int32>, maxNewTokens: Int) {
+    public init(contextLength: Int, prefillChunk: Int, bosTokenId: Int32, stopTokenIds: Set<Int32>,
+                maxNewTokens: Int, chatFormat: String = "chatml") {
         self.contextLength = contextLength
         self.prefillChunk = prefillChunk
         self.bosTokenId = bosTokenId
         self.stopTokenIds = stopTokenIds
         self.maxNewTokens = maxNewTokens
+        self.chatFormat = chatFormat
     }
 }
 
@@ -39,26 +42,46 @@ public enum GemmaGenerator {
         }
     }
 
-    /// `<bos><start_of_turn>user\n{userText}\n\n{instruction}<end_of_turn>\n<start_of_turn>model\n` as token ids
-    /// (without the `\n\n{instruction}` when it's empty). The instruction always stays whole; the user text is cut
-    /// (from its end) so the prompt leaves `config.maxNewTokens` positions free in the context.
+    /// Formats the prompt using `config.chatFormat` (`"chatml"` for LFM2.5 or `"gemma"` for legacy Gemma).
+    /// The instruction always stays whole; the user text is cut from its end so `config.maxNewTokens` remain free.
     public static func chatPromptTokens(
         userText: String,
         instruction: String = "",
         tokenizer: GemmaTokenizer,
         config: GemmaGenerationConfig
     ) throws -> [Int32] {
-        guard let startOfTurn = tokenizer.tokenId("<start_of_turn>") else {
-            throw GenerationError.missingToken("<start_of_turn>")
+        if config.chatFormat == "gemma" {
+            guard let startOfTurn = tokenizer.tokenId("<start_of_turn>") else {
+                throw GenerationError.missingToken("<start_of_turn>")
+            }
+            guard let endOfTurn = tokenizer.tokenId("<end_of_turn>") else {
+                throw GenerationError.missingToken("<end_of_turn>")
+            }
+            let head: [Int32] = [config.bosTokenId, startOfTurn]
+            let instructionTokens = instruction.isEmpty ? [] : tokenizer.encode("\n\n" + instruction)
+            let tail: [Int32] = instructionTokens + [endOfTurn] + tokenizer.encode("\n") + [startOfTurn]
+                + tokenizer.encode("model\n")
+            var user = tokenizer.encode("user\n" + userText)
+            let budget = config.contextLength - config.maxNewTokens - head.count - tail.count
+            guard budget > 0 else { throw GenerationError.emptyPrompt }
+            if user.count > budget {
+                user.removeLast(user.count - budget)
+            }
+            return head + user + tail
         }
-        guard let endOfTurn = tokenizer.tokenId("<end_of_turn>") else {
-            throw GenerationError.missingToken("<end_of_turn>")
+
+        // ChatML (`<|startoftext|><|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n`).
+        guard let imStart = tokenizer.tokenId("<|im_start|>") else {
+            throw GenerationError.missingToken("<|im_start|>")
         }
-        let head: [Int32] = [config.bosTokenId, startOfTurn]
+        guard let imEnd = tokenizer.tokenId("<|im_end|>") else {
+            throw GenerationError.missingToken("<|im_end|>")
+        }
+        let head: [Int32] = [config.bosTokenId, imStart] + tokenizer.encode("user\n")
         let instructionTokens = instruction.isEmpty ? [] : tokenizer.encode("\n\n" + instruction)
-        let tail: [Int32] = instructionTokens + [endOfTurn] + tokenizer.encode("\n") + [startOfTurn]
-            + tokenizer.encode("model\n")
-        var user = tokenizer.encode("user\n" + userText)
+        let tail: [Int32] = instructionTokens + [imEnd] + tokenizer.encode("\n") + [imStart]
+            + tokenizer.encode("assistant\n")
+        var user = tokenizer.encode(userText)
         let budget = config.contextLength - config.maxNewTokens - head.count - tail.count
         guard budget > 0 else { throw GenerationError.emptyPrompt }
         if user.count > budget {

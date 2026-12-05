@@ -347,16 +347,16 @@ private struct AddressRow: View {
 }
 
 extension SettingsView {
-    /// The offline Gemma 3 1B summary model, as FU Memo's Settings: toggle, download with progress, version and
-    /// compute plan. The model and the switch are shared with FU Memo; "prepared" is this app's own.
+    /// The offline LFM2.5 1.2B summary model, as FU Memo's Settings: toggle, download with progress, version and
+    /// compute plan. The model is shared with FU Memo; the switch and "prepared" are this app's own.
     @ViewBuilder
     var offlineSummarySection: some View {
         Section {
-            Toggle("Offline Gemma summary", isOn: $useLocalLLM)
+            Toggle("Offline LFM2.5 summary", isOn: $useLocalLLM)
                 .onChange(of: useLocalLLM) { _, newValue in
                     GemmaModelStore.useLocalLLM = newValue
                 }
-            LabeledContent("Offline Gemma") {
+            LabeledContent("Offline LFM2.5") {
                 Text(gemma.detail)
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
@@ -403,10 +403,9 @@ extension SettingsView {
         } header: {
             Text("Offline Summary")
         } footer: {
-            Text("Gemma 3 1B runs on the Neural Engine and writes Summarise summaries offline, before Apple "
+            Text("LFM2.5 1.2B runs on the Neural Engine and writes Summarise summaries offline, before Apple "
                  + "Intelligence. It downloads only when you tap Download and is shared with FU Memo; the switch is per "
-                 + "app. Gemma is provided under and subject to the Gemma Terms of Use found at "
-                 + "gemma.ai/resources/terms.")
+                 + "app.")
         }
         .onAppear { gemma.refresh() }
     }

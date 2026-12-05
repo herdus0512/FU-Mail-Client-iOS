@@ -43,6 +43,13 @@ public final class GemmaTokenizer: @unchecked Sendable {
     private let byteTokenIds: [Int32]
     /// Byte value for each byte-fallback token id.
     private let byteForTokenId: [Int32: UInt8]
+    private let isByteLevel: Bool
+    private static let byteToUnicode: [Unicode.Scalar] = makeByteToUnicode()
+    private static let unicodeToByte: [Unicode.Scalar: UInt8] = {
+        var map: [Unicode.Scalar: UInt8] = [:]
+        for (byte, scalar) in byteToUnicode.enumerated() { map[scalar] = UInt8(byte) }
+        return map
+    }()
     /// Added tokens by first scalar, longest first.
     private let addedByFirstScalar: [Unicode.Scalar: [AddedToken]]
     private let specialIds: Set<Int32>
@@ -143,6 +150,7 @@ public final class GemmaTokenizer: @unchecked Sendable {
         self.merges = merges
         self.byteTokenIds = byteTokenIds
         self.byteForTokenId = byteForTokenId
+        self.isByteLevel = Self.detectByteLevel(root: root)
         self.addedByFirstScalar = byFirst
         self.specialIds = specialIds
         self.unkId = model["unk_token"]?.string.flatMap { vocab[Key($0)] }
@@ -187,6 +195,17 @@ public final class GemmaTokenizer: @unchecked Sendable {
         }
         for id in ids {
             guard id >= 0, Int(id) < idToToken.count, !specialIds.contains(id) else { continue }
+            if isByteLevel {
+                for scalar in idToToken[Int(id)].unicodeScalars {
+                    if let byte = Self.unicodeToByte[scalar] {
+                        pendingBytes.append(byte)
+                    } else {
+                        flushBytes()
+                        output.unicodeScalars.append(scalar)
+                    }
+                }
+                continue
+            }
             if let byte = byteForTokenId[id] {
                 pendingBytes.append(byte)
                 continue
@@ -220,6 +239,10 @@ public final class GemmaTokenizer: @unchecked Sendable {
     }
 
     private func encodeSegment(_ segment: ArraySlice<Unicode.Scalar>, into ids: inout [Int32]) {
+        if isByteLevel {
+            encodeByteLevelSegment(segment, into: &ids)
+            return
+        }
         // Normalizer: " " → "▁". Then one symbol per scalar, with byte fallback.
         var symbols: [Int32] = []
         symbols.reserveCapacity(segment.count)
@@ -243,6 +266,61 @@ public final class GemmaTokenizer: @unchecked Sendable {
             }
         }
         ids.append(contentsOf: applyMerges(symbols))
+    }
+
+    private func encodeByteLevelSegment(_ segment: ArraySlice<Unicode.Scalar>, into ids: inout [Int32]) {
+        let text = String(String.UnicodeScalarView(segment))
+        let pattern = #" ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"#
+        let pieces: [Substring]
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            pieces = matches.compactMap { Range($0.range, in: text).map { text[$0] } }
+        } else {
+            pieces = [text[...]]
+        }
+
+        for piece in pieces where !piece.isEmpty {
+            var symbols: [Int32] = []
+            symbols.reserveCapacity(piece.utf8.count)
+            for byte in piece.utf8 {
+                let mapped = String(Self.byteToUnicode[Int(byte)])
+                if let id = vocab[Key(mapped)] {
+                    symbols.append(id)
+                } else if let unkId, symbols.last != unkId {
+                    symbols.append(unkId)
+                }
+            }
+            ids.append(contentsOf: applyMerges(symbols))
+        }
+    }
+
+    private static func detectByteLevel(root: TokenizerJSON.Value) -> Bool {
+        func hasByteLevel(_ value: TokenizerJSON.Value?) -> Bool {
+            guard let value else { return false }
+            if value["type"]?.string == "ByteLevel" { return true }
+            if let list = value["pretokenizers"]?.array ?? value["decoders"]?.array {
+                return list.contains { hasByteLevel($0) }
+            }
+            return false
+        }
+        return hasByteLevel(root["pre_tokenizer"]) || hasByteLevel(root["decoder"])
+    }
+
+    private static func makeByteToUnicode() -> [Unicode.Scalar] {
+        var bs = Array(33...126) + Array(161...172) + Array(174...255)
+        var cs = bs
+        var n = 0
+        for b in 0..<256 where !bs.contains(b) {
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+        }
+        var table = [Unicode.Scalar](repeating: " ", count: 256)
+        for (b, c) in zip(bs, cs) {
+            table[b] = Unicode.Scalar(c)!
+        }
+        return table
     }
 
     /// Lowest-rank-first merging with a heap, ties to the leftmost pair (as `tokenizers`' `Word::merge_all`).

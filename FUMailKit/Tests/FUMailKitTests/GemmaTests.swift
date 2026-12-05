@@ -78,10 +78,45 @@ final class GemmaTokenizerTests: XCTestCase {
         XCTAssertEqual(tok.tokenId("<start_of_turn>"), 105)
         XCTAssertEqual(tok.tokenId("<end_of_turn>"), 106)
         let config = GemmaGenerationConfig(contextLength: 4096, prefillChunk: 64, bosTokenId: 2,
-                                           stopTokenIds: [1, 106], maxNewTokens: 256)
+                                           stopTokenIds: [1, 106], maxNewTokens: 256, chatFormat: "gemma")
         let prompt = try GemmaGenerator.chatPromptTokens(userText: "Hi", tokenizer: tok, config: config)
         XCTAssertEqual(Array(prompt.prefix(4)), [2, 105, 2364, 107])
         XCTAssertEqual(Array(prompt.suffix(5)), [106, 107, 105, 4368, 107])
+    }
+
+    func testByteLevelBPEAndChatMLPrompt() throws {
+        var vocab: [String: Int] = [
+            "<|endoftext|>": 0, "<|startoftext|>": 1, "<|im_start|>": 6, "<|im_end|>": 7,
+            "\n": 10, "Ġ": 11, "h": 12, "i": 13, "u": 14, "s": 15, "e": 16, "r": 17,
+            "a": 18, "n": 19, "t": 20, "hi": 21, "Ġhi": 22, "user": 23, "assistant": 24,
+        ]
+        // Ensure all single-byte UTF-8 letters used in "user\n" and "assistant\n" exist.
+        vocab["\u{010A}"] = 10  // ByteLevel newline Ċ
+        let json: [String: Any] = [
+            "added_tokens": [
+                ["id": 0, "content": "<|endoftext|>", "special": true],
+                ["id": 1, "content": "<|startoftext|>", "special": true],
+                ["id": 6, "content": "<|im_start|>", "special": true],
+                ["id": 7, "content": "<|im_end|>", "special": true],
+            ],
+            "pre_tokenizer": ["type": "ByteLevel"],
+            "decoder": ["type": "ByteLevel"],
+            "model": [
+                "type": "BPE",
+                "vocab": vocab,
+                "merges": [["h", "i"], ["Ġ", "hi"], ["u", "s"], ["us", "e"], ["use", "r"]],
+            ],
+        ]
+        let tok = try GemmaTokenizer(data: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(tok.encode("hi hi"), [21, 22])
+        XCTAssertEqual(tok.decode([21, 22]), "hi hi")
+
+        let config = GemmaGenerationConfig(contextLength: 4096, prefillChunk: 64, bosTokenId: 1,
+                                           stopTokenIds: [7, 2], maxNewTokens: 256, chatFormat: "chatml")
+        let prompt = try GemmaGenerator.chatPromptTokens(userText: "hi", instruction: "hi", tokenizer: tok, config: config)
+        XCTAssertEqual(Array(prompt.prefix(2)), [1, 6])
+        XCTAssertTrue(prompt.contains(7))
+        XCTAssertEqual(prompt.last, 10)
     }
 }
 
@@ -173,7 +208,7 @@ final class GemmaPromptLayoutTests: XCTestCase {
         let a = tok.tokenId("a")!, b = tok.tokenId("b")!
 
         let config = GemmaGenerationConfig(contextLength: 40, prefillChunk: 64, bosTokenId: 2, stopTokenIds: [1],
-                                           maxNewTokens: 10)
+                                           maxNewTokens: 10, chatFormat: "gemma")
         let prompt = try GemmaGenerator.chatPromptTokens(userText: String(repeating: "a", count: 100),
                                                          instruction: "bbb", tokenizer: tok, config: config)
         XCTAssertEqual(prompt.count, 30)  // the note was cut to fit 40 - 10

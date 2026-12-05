@@ -3,8 +3,8 @@ import Foundation
 import FUMailKit
 import UIKit
 
-/// Runs the offline Gemma 3 1B model (CoreML, `prefill` + `decode` on the Neural Engine) for summaries, following
-/// FU-LLM-iOS's recommended lifecycle, since it takes ~1.9 GB while loaded and the cloud model is preferred:
+/// Runs the offline LFM2.5 1.2B model (CoreML, `prefill` + `decode` on the Neural Engine) for summaries, following
+/// FU-LLM-iOS's recommended lifecycle, since it stays large while loaded and the cloud/on-device preference applies:
 /// - not loaded at launch; loaded only when a summary falls back to it,
 /// - released 60 s after the last use, on memory warnings and when the app goes to the background,
 /// - prepared once after download (`prepare()`: load both functions, then release), which compiles it for the Neural
@@ -60,7 +60,8 @@ actor GemmaSummaryEngine {
             prefillChunk: manifest.prefillChunk,
             bosTokenId: manifest.bosTokenId,
             stopTokenIds: Set(manifest.stopTokenIds),
-            maxNewTokens: Self.maxNewTokens
+            maxNewTokens: Self.maxNewTokens,
+            chatFormat: manifest.chatFormat ?? "chatml"
         )
         let promptTokens = try GemmaGenerator.chatPromptTokens(
             userText: content,
