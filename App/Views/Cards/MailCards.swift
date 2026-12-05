@@ -59,7 +59,11 @@ private struct EmailRow: View {
                         .fontWeight(item.unread ? .semibold : .regular)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(CardDates.short(item.received)).appFont(.caption).foregroundStyle(.secondary)
+                    Text(CardDates.short(item.received))
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
                 }
                 HStack(spacing: 6) {
                     if let badge = item.calendarBadge { CalendarBadgeView(label: badge) }
@@ -278,7 +282,11 @@ private struct FoldedMessage: View {
                 if let badge = message.calendarBadge { CalendarBadgeView(label: badge) }
                 Text(message.preview).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 4)
-                Text(CardDates.short(message.received)).appFont(.caption).foregroundStyle(.secondary)
+                Text(CardDates.short(message.received))
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -308,32 +316,35 @@ private struct MessageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .center, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(message.from?.display ?? "(no sender)").appFont(.subheadline, weight: .semibold)
                         if message.isUnsentDraft { DraftBadge() }
                         if let badge = message.calendarBadge { CalendarBadgeView(label: badge) }
                     }
-                    if let from = message.from, from.name != nil {
-                        Text(from.email).appFont(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 4) {
+                        CopyAddressesMenu(addresses: CopyableAddresses(message)) { copied = $0 }
+                        // This message in the web app (M365, Gmail), as on the Mac and Android; the card's own Open
+                        // in browser opens the newest.
+                        if let url = message.browserURL {
+                            Button { openURL(url) } label: { MessageHeaderIcon("arrow.up.right.square") }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Open this email in browser")
+                        }
+                        if canFold {
+                            Button(action: onFold) { MessageHeaderIcon("chevron.up") }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Fold this message")
+                        }
                     }
+                    .layoutPriority(1)
                 }
-                Spacer(minLength: 8)
-                Text(CardDates.full(message.received)).appFont(.caption).foregroundStyle(.secondary)
-                CopyAddressesMenu(addresses: CopyableAddresses(message)) { copied = $0 }
-                // This message in the web app (M365, Gmail), as on the Mac and Android; the card's own Open
-                // in browser opens the newest.
-                if let url = message.browserURL {
-                    Button { openURL(url) } label: { Image(systemName: "arrow.up.right.square") }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Open this email in browser")
-                }
-                if canFold {
-                    Button(action: onFold) { Image(systemName: "chevron.up") }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Fold this message")
-                }
+                SenderAddressAndDate(
+                    email: (message.from?.name != nil) ? message.from?.email : nil,
+                    date: CardDates.full(message.received)
+                )
             }
             if !message.to.isEmpty || !message.cc.isEmpty {
                 VStack(alignment: .leading, spacing: 1) {
@@ -643,7 +654,7 @@ private struct CopyAddressesMenu: View {
                     Button("Copy all addresses") { copy(addresses.all, "Addresses copied") }
                 }
             } label: {
-                Image(systemName: "doc.on.doc")
+                MessageHeaderIcon("doc.on.doc")
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Copy an email address")
@@ -670,5 +681,54 @@ private struct CalendarBadgeView: View {
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.blue.opacity(0.6)))
             .fixedSize()
             .accessibilityLabel(CalendarBadge.spoken(label))
+    }
+}
+
+/// Uniform icon sizing for the message header's Copy, Open in browser, and Fold buttons.
+private struct MessageHeaderIcon: View {
+    var systemName: String
+
+    init(_ systemName: String) {
+        self.systemName = systemName
+    }
+
+    var body: some View {
+        Image(systemName: systemName)
+            .appFont(.subheadline)
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
+    }
+}
+
+/// Full-width sender email and date under the sender's name, clear of the message icons: on one line when both
+/// fit, or stacked on separate lines so a long email address never squeezes or wraps the date.
+private struct SenderAddressAndDate: View {
+    var email: String?
+    var date: String
+
+    private var parts: [String] {
+        [email, date.isEmpty ? nil : date].compactMap { $0 }
+    }
+
+    var body: some View {
+        if !parts.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                Text(parts.joined(separator: " · "))
+                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    if let email {
+                        Text(email)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if !date.isEmpty {
+                        Text(date)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .appFont(.caption)
+            .foregroundStyle(.secondary)
+        }
     }
 }
