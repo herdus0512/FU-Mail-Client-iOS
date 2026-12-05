@@ -11,7 +11,7 @@ and this shows the same conversations and cards. For personal use: installed thr
 - **iOS 27 and later**, iPhone and iPad. SwiftUI, SF Mono for the chat and cards (the standard iOS
   font where you type: the message bar and search), no third-party code.
 
-> **Status: 6.4.4, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
+> **Status: 6.4.5, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
 > conversations, the chat, every card with its buttons (mail,
 > drafts, events, notes, CRM, tasks) and the draft editor, side by side on the iPad in landscape. See
 > [docs/PLAN.md](docs/PLAN.md) and [Versions](#versions).
@@ -261,6 +261,7 @@ one counts this app's own fixes.
 
 | Version | Date | What changed |
 | ------- | ---- | ------------ |
+| 6.4.5 | 2026-12-05 | **Message header layout & icon sizes:** moved the sender's email address and full date onto a full-width line below the sender name and action icons (fitting on one line or stacking cleanly without squeezing the date), kept row dates from wrapping, and matched Copy, Open in browser, and Fold icon sizes. |
 | 6.4.4 | 2026-12-05 | **Pocket TTS text normalization:** added `PocketTextNormalizer` before tokenization (times, currency, percentages, ordinals, years, decimals, URL/email cleanup, `custom_pronunciations.json` `phonetic` replacements, and per-chunk punctuation/capitalization hygiene). |
 | 6.4.3 | 2026-12-05 | **Quick Look, toolbar & per-app Gemma toggle:** split Quick Look's **Summarise & Speak** into **Summarise** and a separate **Read aloud** speaker button beside the source label; moved the Settings gear to the far right of the conversation list's trailing toolbar; stored the **Offline Gemma summary** toggle per app in `UserDefaults.standard` (keeping the model bundle shared). |
 | 6.4.2 | 2026-12-05 | **Kyutai Pocket TTS (en-AU):** offline **Speak** now falls back to shared Kyutai Pocket TTS (`en-AU`, `group.com.h3rdus.fuapp/Pocket/`, ~155 MB downloaded on demand and released after 60 s idle) after Gemini Cloud TTS; Settings adds **Refresh Voice Bundle** and the **Offline Voice** `MLComputePlan` readout. |
