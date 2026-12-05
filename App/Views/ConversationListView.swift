@@ -41,12 +41,8 @@ struct ConversationListView: View {
                     ConnectionIndicator(client: app.client, onSettings: onSettings)
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: onSettings) { Image(systemName: "gearshape") }
-                    .accessibilityLabel("Settings")
-            }
-            if let client = app.client {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let client = app.client {
                     Button {
                         Task { if let id = await client.startConversation() { selection = id } }
                     } label: {
@@ -55,6 +51,8 @@ struct ConversationListView: View {
                     .accessibilityLabel("New conversation")
                     .keyboardShortcut("n", modifiers: .command)
                 }
+                Button(action: onSettings) { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Settings")
             }
         }
         .searchable(text: $query, prompt: "Search history")
