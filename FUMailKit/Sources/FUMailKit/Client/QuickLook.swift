@@ -29,7 +29,7 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         case problem(String)
     }
 
-    /// What the on-device model is asked for **Summarise & Speak** (the exact count is prepended by Swift). It comes
+    /// What the on-device model is asked for **Summarise** (the exact count is prepended by Swift). It comes
     /// after the lines: a 1B model forgets an instruction placed above the text (FU-LLM-iOS docs/quality-2026-12.md).
     public var summaryInstruction: String {
         switch self {
@@ -115,6 +115,12 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         case .card: ""
         case .problem(let sentence): sentence
         }
+    }
+
+    /// Whether a summary has speakable text (so the Read aloud button should appear).
+    public static func canReadAloud(_ summary: String?) -> Bool {
+        guard let summary else { return false }
+        return !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func fetch(_ transport: any DesktopTransport) async -> Answer {

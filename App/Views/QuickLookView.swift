@@ -40,7 +40,7 @@ struct QuickLookView: View {
                     case .card:
                         EmptyView()
                     }
-                    if case .card = answer { summarizeAndSpeak }
+                    if case .card = answer { summarizeSection }
                 }
                 .padding(14)
             }
@@ -59,15 +59,16 @@ struct QuickLookView: View {
         }
     }
 
-    /// One button, as on Android: the summary written on this iPhone or iPad (offline Gemma, else Apple
-    /// Intelligence), then read aloud. If it fails, it says
-    /// why and doesn't speak. While speaking, it's Stop. Never starts by itself.
-    private var summarizeAndSpeak: some View {
+    /// Writes an on-device summary (offline Gemma, else Apple Intelligence) into the card without speaking.
+    /// When a non-empty summary is present, a separate speaker button beside the source label reads it aloud.
+    private var summarizeSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                if speaker.isSpeaking { speaker.stop(); return }
                 guard let answer else { return }
+                speaker.stop()
                 summarizing = true
+                summary = nil
+                summaryLabel = ""
                 summaryNote = nil
                 Task {
                     let result = await OnDeviceSummary.summarize(kind, answer: answer) { status in
@@ -78,7 +79,6 @@ struct QuickLookView: View {
                     case .success(let result):
                         summary = result.text
                         summaryLabel = result.sourceLabel
-                        speaker.speak(result.text)
                     case .failure(let problem):
                         summaryNote = problem.message
                     }
@@ -86,8 +86,8 @@ struct QuickLookView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    if summarizing || speaker.isSynthesizing { ProgressView().controlSize(.small) }
-                    Text(speaker.isSpeaking ? "Stop" : "Summarise & Speak")
+                    if summarizing { ProgressView().controlSize(.small) }
+                    Text("Summarise")
                 }
             }
             .buttonStyle(.bordered)
@@ -101,13 +101,46 @@ struct QuickLookView: View {
             }
             if let summary {
                 Text(summary).appFont(.subheadline)
-                if !summaryLabel.isEmpty {
-                    Text(summaryLabel).appFont(.caption2).foregroundStyle(.secondary)
+                if !summaryLabel.isEmpty || QuickLook.canReadAloud(summary) {
+                    HStack(spacing: 8) {
+                        if !summaryLabel.isEmpty {
+                            Text(summaryLabel).appFont(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if QuickLook.canReadAloud(summary) {
+                            readAloudButton(for: summary)
+                        }
+                    }
                 }
             }
         }
         .padding(.top, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func readAloudButton(for text: String) -> some View {
+        if speaker.isSynthesizing {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel("Preparing speech")
+        } else if speaker.isSpeaking {
+            Button {
+                speaker.stop()
+            } label: {
+                Image(systemName: "stop.fill")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Stop reading")
+        } else {
+            Button {
+                speaker.speak(text)
+            } label: {
+                Image(systemName: "speaker.wave.2")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Read aloud")
+        }
     }
 
     private func load() async {

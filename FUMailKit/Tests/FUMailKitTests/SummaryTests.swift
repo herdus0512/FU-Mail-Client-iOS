@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import FUMailKit
 
-/// Summarise & Speak: what the on-device model is asked, and what's said (as the Android app).
+/// Summarise: what the on-device model is asked, and what's said (as the Android app).
 struct SummaryTests {
     @Test func theInstructionsAskForElaborateQuickLookSummaries() throws {
         #expect(QuickLook.restOfToday.summaryInstruction.contains("which events block which times"))
@@ -44,5 +44,12 @@ struct SummaryTests {
         #expect(SpokenText.spoken(summary: "Traceforce at 2, then you're free.", else: list) == "Traceforce at 2, then you're free.")
         #expect(SpokenText.spoken(summary: nil, else: list) == "14:00–15:00 Traceforce review. 16:00–16:30 Call Bob")
         #expect(SpokenText.spoken(summary: "  \n", else: list) == "14:00–15:00 Traceforce review. 16:00–16:30 Call Bob")
+    }
+
+    @Test func speakerButtonShowsOnlyForNonEmptySummary() {
+        #expect(!QuickLook.canReadAloud(nil))
+        #expect(!QuickLook.canReadAloud(""))
+        #expect(!QuickLook.canReadAloud("  \n\t "))
+        #expect(QuickLook.canReadAloud("You have 1 pending draft."))
     }
 }
