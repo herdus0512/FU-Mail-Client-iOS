@@ -24,17 +24,14 @@ enum GemmaModelStore {
     static var directory: URL? { installer.directory }
     static var isInstalled: Bool { installer.isInstalled }
 
-    private static var sharedDefaults: UserDefaults {
-        UserDefaults(suiteName: AppGroupBundleInstaller.appGroupID) ?? .standard
-    }
-
-    /// Settings → "Offline Gemma summary". Per device (App Group defaults, so FU Memo follows it), on by default.
+    /// Settings → "Offline Gemma summary". Per app (`UserDefaults.standard`), on by default, while the model
+    /// files remain shared with FU Memo in `group.com.h3rdus.fuapp/LLM/`.
     static var useLocalLLM: Bool {
         get {
-            if sharedDefaults.object(forKey: useLocalLLMDefaultsKey) == nil { return true }
-            return sharedDefaults.bool(forKey: useLocalLLMDefaultsKey)
+            if UserDefaults.standard.object(forKey: useLocalLLMDefaultsKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: useLocalLLMDefaultsKey)
         }
-        set { sharedDefaults.set(newValue, forKey: useLocalLLMDefaultsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: useLocalLLMDefaultsKey) }
     }
 
     struct Manifest: Decodable, Sendable {

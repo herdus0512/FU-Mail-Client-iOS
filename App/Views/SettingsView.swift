@@ -405,7 +405,7 @@ extension SettingsView {
         } footer: {
             Text("Gemma 3 1B runs on the Neural Engine and writes Summarise summaries offline, before Apple "
                  + "Intelligence. It downloads only when you tap Download and is shared with FU Memo; the switch is per "
-                 + "device. Gemma is provided under and subject to the Gemma Terms of Use found at "
+                 + "app. Gemma is provided under and subject to the Gemma Terms of Use found at "
                  + "gemma.ai/resources/terms.")
         }
         .onAppear { gemma.refresh() }
