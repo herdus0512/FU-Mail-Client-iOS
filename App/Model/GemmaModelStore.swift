@@ -16,7 +16,7 @@ enum GemmaModelStore {
     static let installer = AppGroupBundleInstaller(
         folderName: "LLM",
         bundleURL: bundleURL,
-        requiredItems: ["LFM25_1_2B.mlmodelc", "tokenizer.json", "tokenizer_config.json", "manifest.json"],
+        requiredItems: ["LFM25_1_2B.mlmodelc", "tokenizer.json", "tokenizer_config.json", "LICENSE", "manifest.json"],
         noun: "offline model",
         expectedBytes: expectedDownloadBytes
     )
