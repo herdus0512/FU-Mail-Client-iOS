@@ -15,6 +15,7 @@ struct FUMailApp: App {
         Self.styleTitles()
         // Releases offline Gemma (~1.9 GB) in the background and on memory warnings; it never loads at launch.
         GemmaSummaryEngine.installLifecycleObservers()
+        PocketEngineCache.installLifecycleObservers()
     }
 
     var body: some Scene {

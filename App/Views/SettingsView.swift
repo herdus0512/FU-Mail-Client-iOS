@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var geminiApiKey = KokoroVoiceStore.geminiApiKey
     @State private var isRefreshingVoice = false
     @State private var voiceStatus: String?
+    @State private var pocketComputeStatus = "Checking…"
     @State private var result: String?
     @State private var problem: String?
     @State private var canSaveAnyway = false
@@ -169,9 +170,9 @@ struct SettingsView: View {
                         voiceStatus = nil
                         Task {
                             do {
-                                _ = try await KokoroVoiceStore.refresh()
-                                let count = KokoroVoiceStore.customPronunciations.count
-                                voiceStatus = "Voice bundle updated (\(count) custom words)."
+                                _ = try await PocketVoiceStore.refresh()
+                                voiceStatus = "Pocket TTS (en-AU) voice bundle updated."
+                                pocketComputeStatus = await PocketSpeechEngine.computePlanSummary()
                             } catch {
                                 voiceStatus = "Update failed: \(error.localizedDescription)"
                             }
@@ -192,10 +193,19 @@ struct SettingsView: View {
                             .appFont(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    LabeledContent("Offline Voice") {
+                        Text(pocketComputeStatus)
+                            .appFont(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    .task {
+                        pocketComputeStatus = await PocketSpeechEngine.computePlanSummary()
+                    }
                 } header: {
                     Text("Voice (TTS)")
                 } footer: {
-                    Text("Uses Gemini 3.8 Flash-Lite TTS (Puck, en-AU) when online and falls back to offline Kokoro. "
+                    Text("Uses Gemini 3.8 Flash-Lite TTS (Puck, en-AU) when online and falls back to offline Pocket TTS (en-AU). "
                          + "Shared with FU Memo via App Group.")
                 }
 

@@ -100,7 +100,7 @@ enum OnDeviceSummary {
 }
 
 /// Reads text aloud using Gemini Cloud TTS (`en-AU`, `Puck`) when online, falling back to
-/// offline Kokoro-82M (`am_puck`) in `group.com.h3rdus.fuapp/Kokoro/` and then `AVSpeechSynthesizer`.
+/// offline Kyutai Pocket TTS (`en-AU`) in `group.com.h3rdus.fuapp/Pocket/` and then `AVSpeechSynthesizer`.
 @MainActor
 @Observable
 final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
@@ -112,15 +112,11 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var audioEngine: AVAudioEngine?
     @ObservationIgnored private var playerNode: AVAudioPlayerNode?
     @ObservationIgnored private var synthTask: Task<Void, Never>?
-    @ObservationIgnored private var cachedEngine: KokoroSpeechEngine?
-    @ObservationIgnored private var loadTask: Task<KokoroSpeechEngine, Error>?
+    @ObservationIgnored private var cachedKokoroEngine: KokoroSpeechEngine?
 
     override init() {
         super.init()
         synthesizer.delegate = self
-        if KokoroSpeechEngine.isAvailable {
-            _ = startPrewarmIfNeeded()
-        }
     }
 
     func speak(_ text: String) {
@@ -149,19 +145,47 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                         return
                     } catch {
                         if Task.isCancelled { return }
-                        // Fall through to offline Kokoro on offline/timeout/HTTP error.
+                        // Fall through to offline Pocket TTS on offline/timeout/HTTP error.
                     }
                 }
 
-                if !KokoroSpeechEngine.isAvailable {
-                    self.statusNote = "Downloading Kokoro voice (289 MB)…"
-                    _ = try await KokoroVoiceStore.ensureInstalled()
-                    if Task.isCancelled { return }
+                do {
+                    if !PocketSpeechEngine.isAvailable {
+                        self.statusNote = "Downloading Pocket TTS voice (\(PocketVoiceStore.approximateDownloadSize))…"
+                        _ = try await PocketVoiceStore.ensureInstalled()
+                        if Task.isCancelled { return }
+                        self.statusNote = nil
+                    }
+                    let cache = PocketEngineCache.shared
+                    if !(await cache.isLoaded) { self.statusNote = "Loading offline voice…" }
+                    let engine = try await cache.acquire()
                     self.statusNote = nil
+                    let chunks: [[Float]]
+                    do {
+                        chunks = try await Task.detached(priority: .userInitiated) {
+                            try engine.synthesizeChunks(for: trimmed)
+                        }.value
+                        await cache.done()
+                    } catch {
+                        await cache.done()
+                        throw error
+                    }
+                    self.isSynthesizing = false
+                    if Task.isCancelled { return }
+                    if chunks.isEmpty {
+                        self.isSpeaking = false
+                        return
+                    }
+                    try self.playPCMChunks(chunks, sampleRate: Double(engine.config.sampleRate))
+                    return
+                } catch {
+                    if Task.isCancelled { return }
+                    guard KokoroSpeechEngine.isAvailable else { throw error }
                 }
-                let engine = try await self.loadOrReuseKokoro()
+
+                let kokoro = try await self.loadOrReuseKokoro()
                 let chunks = try await Task.detached(priority: .userInitiated) {
-                    try engine.synthesizeChunks(for: trimmed)
+                    try kokoro.synthesizeChunks(for: trimmed)
                 }.value
                 self.isSynthesizing = false
                 if Task.isCancelled { return }
@@ -173,7 +197,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             } catch {
                 self.isSynthesizing = false
                 if !Task.isCancelled {
-                    self.statusNote = "Kokoro unavailable (\(error.localizedDescription)); using system voice."
+                    self.statusNote = "Offline voice unavailable (\(error.localizedDescription)); using system voice."
                     self.speakWithSystemTTS(trimmed)
                 }
             }
@@ -192,25 +216,13 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         isSpeaking = false
     }
 
-    private func startPrewarmIfNeeded() -> Task<KokoroSpeechEngine, Error> {
-        if let loadTask { return loadTask }
-        let task = Task.detached(priority: .utility) {
-            try KokoroSpeechEngine.load()
-        }
-        loadTask = task
-        return task
-    }
-
     private func loadOrReuseKokoro() async throws -> KokoroSpeechEngine {
-        if let cachedEngine { return cachedEngine }
-        do {
-            let loaded = try await startPrewarmIfNeeded().value
-            cachedEngine = loaded
-            return loaded
-        } catch {
-            loadTask = nil
-            throw error
-        }
+        if let cachedKokoroEngine { return cachedKokoroEngine }
+        let loaded = try await Task.detached(priority: .userInitiated) {
+            try KokoroSpeechEngine.load()
+        }.value
+        cachedKokoroEngine = loaded
+        return loaded
     }
 
     private func playPCMChunks(_ chunks: [[Float]], sampleRate: Double = Double(KokoroPhonemizer.sampleRate)) throws {
