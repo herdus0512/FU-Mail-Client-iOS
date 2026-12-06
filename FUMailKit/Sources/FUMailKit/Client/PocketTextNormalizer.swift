@@ -100,48 +100,90 @@ public enum PocketTextNormalizer {
     }
 
     private static func replaceTimes(in text: String) -> String {
-        let pattern = #"\b(\d{1,2}):(\d{2})(?:\s*(?:(am|pm)\b|(a\.m\.|p\.m\.)))?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return text
-        }
         let formatter = makeSpellOutFormatter()
-        let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return text }
-
-        let mutable = NSMutableString(string: text)
-        for match in matches.reversed() {
-            let hourStr = ns.substring(with: match.range(at: 1))
-            let minStr = ns.substring(with: match.range(at: 2))
-            guard let hour = Int(hourStr), let minute = Int(minStr),
-                  (0...23).contains(hour), (0...59).contains(minute)
-            else { continue }
-
-            let suffixRange = match.range(at: 3).location != NSNotFound ? match.range(at: 3) : match.range(at: 4)
-            let period: String?
-            if suffixRange.location != NSNotFound {
-                let raw = ns.substring(with: suffixRange).lowercased().replacingOccurrences(of: ".", with: "")
-                period = raw == "am" ? "AM" : "PM"
-            } else {
-                period = nil
-            }
-
-            let spokenHour = spellOut(hour, formatter: formatter)
-            var parts = [spokenHour]
-            if minute == 0 {
-                // "9:00 pm" -> "nine PM"
-            } else if minute < 10 {
-                parts.append("oh")
-                parts.append(spellOut(minute, formatter: formatter))
-            } else {
-                parts.append(spellOut(minute, formatter: formatter))
-            }
-            if let period {
-                parts.append(period)
-            }
-            mutable.replaceCharacters(in: match.range, with: parts.joined(separator: " "))
+        // 1. Expand time ranges like "14:00–15:00" or "9:00am-5:00pm" before normalizing each endpoint.
+        var result = replacingMatches(
+            pattern: #"\b(\d{1,2}:\d{2}(?:\s*(?:am|pm|a\.m\.|p\.m\.))?)\s*[–-]\s*(\d{1,2}:\d{2}(?:\s*(?:am|pm|a\.m\.|p\.m\.))?)"#,
+            in: text
+        ) { match in
+            let parts = match.components(separatedBy: CharacterSet(charactersIn: "–-"))
+            guard parts.count == 2 else { return match }
+            return "\(parts[0].trimmingCharacters(in: .whitespaces)) to \(parts[1].trimmingCharacters(in: .whitespaces))"
         }
-        return mutable as String
+
+        // 2. Full HH:MM [am/pm] times.
+        let pattern = #"\b(\d{1,2}):(\d{2})(?:\s*(?:(am|pm)\b|(a\.m\.|p\.m\.)))?"#
+        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+            let ns = result as NSString
+            let matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                let mutable = NSMutableString(string: result)
+                for match in matches.reversed() {
+                    let hourStr = ns.substring(with: match.range(at: 1))
+                    let minStr = ns.substring(with: match.range(at: 2))
+                    guard let hour = Int(hourStr), let minute = Int(minStr),
+                          (0...23).contains(hour), (0...59).contains(minute)
+                    else { continue }
+
+                    let suffixRange = match.range(at: 3).location != NSNotFound ? match.range(at: 3) : match.range(at: 4)
+                    var period: String?
+                    if suffixRange.location != NSNotFound {
+                        let raw = ns.substring(with: suffixRange).lowercased().replacingOccurrences(of: ".", with: "")
+                        period = raw == "am" ? "AM" : "PM"
+                    }
+
+                    var displayHour = hour
+                    if period == nil && hour >= 13 {
+                        displayHour = hour - 12
+                        period = "PM"
+                    } else if period == nil && hour == 0 && minute == 0 {
+                        mutable.replaceCharacters(in: match.range, with: "midnight")
+                        continue
+                    } else if period == nil && hour == 0 {
+                        displayHour = 12
+                        period = "AM"
+                    }
+
+                    let spokenHour = spellOut(displayHour, formatter: formatter)
+                    var parts = [spokenHour]
+                    if minute == 0 {
+                        if period == nil {
+                            parts.append("o'clock")
+                        }
+                    } else if minute < 10 {
+                        parts.append("oh")
+                        parts.append(spellOut(minute, formatter: formatter))
+                    } else {
+                        parts.append(spellOut(minute, formatter: formatter))
+                    }
+                    if let period {
+                        parts.append(period)
+                    }
+                    mutable.replaceCharacters(in: match.range, with: parts.joined(separator: " "))
+                }
+                result = mutable as String
+            }
+        }
+
+        // 3. Hour-only times like "2pm" or "9 a.m."
+        let hourOnlyPattern = #"\b(\d{1,2})\s*(?:(am|pm)\b|(a\.m\.|p\.m\.))"#
+        if let regex = try? NSRegularExpression(pattern: hourOnlyPattern, options: [.caseInsensitive]) {
+            let ns = result as NSString
+            let matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                let mutable = NSMutableString(string: result)
+                for match in matches.reversed() {
+                    guard let hour = Int(ns.substring(with: match.range(at: 1))), (1...12).contains(hour) else { continue }
+                    let suffixRange = match.range(at: 2).location != NSNotFound ? match.range(at: 2) : match.range(at: 3)
+                    guard suffixRange.location != NSNotFound else { continue }
+                    let raw = ns.substring(with: suffixRange).lowercased().replacingOccurrences(of: ".", with: "")
+                    let period = raw == "am" ? "AM" : "PM"
+                    mutable.replaceCharacters(in: match.range, with: "\(spellOut(hour, formatter: formatter)) \(period)")
+                }
+                result = mutable as String
+            }
+        }
+        return result
     }
 
     private static func replaceCurrency(in text: String) -> String {

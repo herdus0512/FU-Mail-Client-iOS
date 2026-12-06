@@ -9,7 +9,11 @@ struct PocketTextNormalizerTests {
         #expect(PocketTextNormalizer.normalize("12:00 am") == "twelve AM")
         #expect(PocketTextNormalizer.normalize("At 9:05 a.m. sharp") == "At nine oh five AM sharp")
         #expect(PocketTextNormalizer.normalize("10:30 pm") == "ten thirty PM")
-        #expect(PocketTextNormalizer.normalize("14:45") == "fourteen forty-five")
+        #expect(PocketTextNormalizer.normalize("17:00") == "five PM")
+        #expect(PocketTextNormalizer.normalize("09:00") == "nine o'clock")
+        #expect(PocketTextNormalizer.normalize("14:45") == "two forty-five PM")
+        #expect(PocketTextNormalizer.normalize("14:00–15:00") == "two PM to three PM")
+        #expect(PocketTextNormalizer.normalize("2pm") == "two PM")
     }
 
     @Test func normalizesCurrencyAndPercentages() {
