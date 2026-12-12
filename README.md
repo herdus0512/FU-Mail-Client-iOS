@@ -11,7 +11,7 @@ and this shows the same conversations and cards. For personal use: installed thr
 - **iOS 27 and later**, iPhone and iPad. SwiftUI, SF Mono for the chat and cards (the standard iOS
   font where you type: the message bar and search), no third-party code.
 
-> **Status: 6.4.7, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
+> **Status: 6.4.8, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
 > conversations, the chat, every card with its buttons (mail,
 > drafts, events, notes, CRM, tasks) and the draft editor, side by side on the iPad in landscape. See
 > [docs/PLAN.md](docs/PLAN.md) and [Versions](#versions).
@@ -261,6 +261,7 @@ one counts this app's own fixes.
 
 | Version | Date | What changed |
 | ------- | ---- | ------------ |
+| 6.4.8 | 2026-12-12 | **Offline model v2.1.0:** the LFM2.5 1.2B bundle (~922 MB, same model and output, ~3.7× faster decoding on the Neural Engine). Settings → **Offline Summary** offers **Update to v2.1.0** when the installed bundle is older (asking first on cellular or a hotspot), and recognises a v2.1.0 that FU Memo already installed, with no second download. The model is released before its files are replaced; the warm-up after a download or update runs one prefill and one decode step (about a minute, once). |
 | 6.4.7 | 2026-12-06 | **Pocket TTS time normalization:** expanded 24-hour times (`17:00` → `five PM`, `14:45` → `two forty-five PM`, `09:00` → `nine o'clock`, `00:00` → `midnight`), time ranges (`14:00–15:00` → `two PM to three PM`), and hour-only times (`2pm` → `two PM`). |
 | 6.4.6 | 2026-12-06 | **LFM2.5 1.2B & grounded Quick Look prompts:** switched offline summaries from Gemma 3 1B to `lfm25-1.2b-ios.zip` (`v2.0.0`, ByteLevel BPE + ChatML in `group.com.h3rdus.fuapp/LLM/`); replaced Quick Look's note-summarisation prompt with pre-counted, numbered structured lists (`Total remaining events` / `Total drafts`) and task-specific instructions. |
 | 6.4.5 | 2026-12-05 | **Message header layout & icon sizes:** moved the sender's email address and full date onto a full-width line below the sender name and action icons (fitting on one line or stacking cleanly without squeezing the date), kept row dates from wrapping, and matched Copy, Open in browser, and Fold icon sizes. |
