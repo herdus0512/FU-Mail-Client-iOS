@@ -223,24 +223,36 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         )
         let start = ContinuousClock.now
         var stream: PCMStream?
+        func play(_ pcm: [Float]) throws {
+            guard !pcm.isEmpty else { return }
+            if stream == nil {
+                stream = try startStream(sampleRate: sampleRate)
+                isSynthesizing = false
+                let first = PocketSpeechEngine.seconds(start.duration(to: .now))
+                stats.firstAudioSeconds = first
+                PocketSpeechEngine.log.notice(
+                    "first audio \(first, format: .fixed(precision: 2), privacy: .public) s after loading"
+                )
+            }
+            stream?.schedule(pcm)
+        }
         do {
             for chunk in engine.textChunks(for: text) {
                 if Task.isCancelled { return }
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try engine.synthesizeChunk(text: chunk)
-                }.value
-                if Task.isCancelled { return }
-                PocketSpeechEngine.log.notice(
-                    "\(PocketSpeechStats.line(for: result.stats, index: stats.chunks.count), privacy: .public)"
-                )
-                stats.chunks.append(result.stats)
-                guard !result.pcm.isEmpty else { continue }
-                if stream == nil {
-                    stream = try startStream(sampleRate: sampleRate)
-                    isSynthesizing = false
-                    stats.firstAudioSeconds = PocketSpeechEngine.seconds(start.duration(to: .now))
+                // Until audio has started, decode the chunk's first frames early and play them at once.
+                for try await event in Self.pocketEvents(engine, chunk: chunk, early: stream == nil) {
+                    if Task.isCancelled { return }
+                    switch event {
+                    case .early(let pcm):
+                        try play(pcm)
+                    case .done(let pcm, let chunkStats):
+                        PocketSpeechEngine.log.notice(
+                            "\(PocketSpeechStats.line(for: chunkStats, index: stats.chunks.count), privacy: .public)"
+                        )
+                        stats.chunks.append(chunkStats)
+                        try play(pcm)
+                    }
                 }
-                stream?.schedule(result.pcm)
             }
         } catch {
             guard stream != nil else { throw error }
@@ -253,6 +265,36 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             stream.finish()
         } else {
             isSpeaking = false
+        }
+    }
+
+    private enum PocketEvent: Sendable {
+        /// The first chunk's early-decoded frames, to play at once.
+        case early([Float])
+        /// The chunk (or, after `early`, the rest of it) and its timings.
+        case done([Float], PocketSpeechEngine.ChunkStats)
+    }
+
+    /// One chunk synthesized off the main actor, its audio delivered in order. Cancelling the consumer stops it.
+    private nonisolated static func pocketEvents(
+        _ engine: PocketSpeechEngine,
+        chunk: String,
+        early: Bool
+    ) -> AsyncThrowingStream<PocketEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                do {
+                    let result = try engine.synthesizeChunk(
+                        text: chunk,
+                        early: early ? { continuation.yield(.early($0)) } : nil
+                    )
+                    continuation.yield(.done(result.pcm, result.stats))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 

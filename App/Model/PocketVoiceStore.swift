@@ -4,14 +4,14 @@ import FUMailKit
 /// Manages the shared on-device Kyutai Pocket TTS (`en-AU`) CoreML voice bundle inside
 /// `group.com.h3rdus.fuapp/Pocket/` so FU Memo and FU Mail share one downloaded copy on device.
 enum PocketVoiceStore {
-    /// The bundle version this build expects (v2.0.0: `stepContract` 2). An installed bundle with a lower
-    /// `manifest.json` version shows "Update available" in Settings; older bundles still play. Update it,
-    /// `expectedBytes` and `approximateDownloadSize` with each new bundle.
-    static let bundleVersion = "2.0.0"
+    /// The bundle version this build expects (v2.1.0: `stepContract` 2 and the `prefill` function). An installed
+    /// bundle with a lower `manifest.json` version shows "Update available" in Settings; older bundles still play.
+    /// Update it, `expectedBytes` and `approximateDownloadSize` with each new bundle.
+    static let bundleVersion = "2.1.0"
     /// `?v=` keeps the CDN from serving an older zip after a new bundle is uploaded.
     static let bundleURL = URL(string: "https://tts.cooltym.net/pocket-ios.zip?v=\(bundleVersion)")!
     static let approximateDownloadSize = "~152 MB"
-    static let expectedBytes: Int64 = 158_821_487
+    static let expectedBytes: Int64 = 158_835_345
 
     private static let installer = AppGroupBundleInstaller(
         folderName: "Pocket",

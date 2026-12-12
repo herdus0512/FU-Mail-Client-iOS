@@ -8,6 +8,9 @@ import os
 /// - `stepContract` 2 (bundle v2.0.0+): the KV cache is Core ML state, `pos` is int32.
 /// - `stepContract` nil/1 (older bundles): `kv_cache` in, `new_k`/`new_v` out, float `pos`, `attn_mask`.
 /// Both models load with `.cpuAndNeuralEngine` (Core ML puts what the Neural Engine can't run on the CPU).
+/// From v2.1.0 (`prefillLen` > 0) the step model's `prefill` function takes a chunk's text in `prefillLen`-token calls.
+/// The first chunk is decoded early, after `earlyFrames`: Mimi is causal, so those samples are final and can play
+/// while the rest of the chunk is made.
 final class PocketSpeechEngine: @unchecked Sendable {
     struct Config: Decodable, Sendable {
         let sampleRate: Int
@@ -23,6 +26,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
         let temp: Double
         let eosThreshold: Double
         let stepContract: Int?
+        /// Tokens per `prefill` call (v2.1.0+); 0 or missing: no `prefill` function.
+        let prefillLen: Int?
 
         var usesStateCache: Bool { (stepContract ?? 1) >= 2 }
     }
@@ -30,13 +35,20 @@ final class PocketSpeechEngine: @unchecked Sendable {
     /// One text chunk's timings, for `PocketSpeechStats`.
     struct ChunkStats: Sendable {
         var textTokens = 0
+        /// `prefill` function calls (0: one `main` call per token).
+        var prefillCalls = 0
         var prefillMs = 0.0
+        /// From the start of the chunk to its early-decoded samples being ready (first chunk only).
+        var earlyDecodeMs: Double?
         var frames = 0
         var generateMs = 0.0
         var mimiMs = 0.0
         var audioSeconds = 0.0
         var totalMs = 0.0
     }
+
+    /// Frames of the first chunk decoded and played before the rest of it is generated (1.28 s of audio).
+    static let earlyFrames = 16
 
     static let log = Logger(subsystem: "com.h3rdus.fumail", category: "PocketTTS")
 
@@ -48,6 +60,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
     let mimiLoadSeconds: Double
     var stepContract: Int { config.stepContract ?? 1 }
     private let flowLM: MLModel
+    /// The step model's `prefill` function, when the bundle has one.
+    private let prefillModel: MLModel?
     private let mimiDecoder: MLModel
     private let tokenizer: PocketTokenizer
     private let promptKV: [Float]
@@ -59,6 +73,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
         flowLoadSeconds: Double,
         mimiLoadSeconds: Double,
         flowLM: MLModel,
+        prefillModel: MLModel?,
         mimiDecoder: MLModel,
         tokenizer: PocketTokenizer,
         promptKV: [Float],
@@ -69,6 +84,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
         self.flowLoadSeconds = flowLoadSeconds
         self.mimiLoadSeconds = mimiLoadSeconds
         self.flowLM = flowLM
+        self.prefillModel = prefillModel
         self.mimiDecoder = mimiDecoder
         self.tokenizer = tokenizer
         self.promptKV = promptKV
@@ -84,9 +100,10 @@ final class PocketSpeechEngine: @unchecked Sendable {
         return try JSONDecoder().decode(Config.self, from: data)
     }
 
-    private static func configuration() -> MLModelConfiguration {
+    private static func configuration(function: String? = nil) -> MLModelConfiguration {
         let config = MLModelConfiguration()
         config.computeUnits = .cpuAndNeuralEngine
+        if let function { config.functionName = function }
         return config
     }
 
@@ -110,14 +127,17 @@ final class PocketSpeechEngine: @unchecked Sendable {
         let clock = ContinuousClock()
         let flowStart = clock.now
         let flowLM = try MLModel(contentsOf: flowURL, configuration: configuration())
+        let prefillModel = cfg.usesStateCache && (cfg.prefillLen ?? 0) > 0
+            ? try MLModel(contentsOf: flowURL, configuration: configuration(function: "prefill"))
+            : nil
         let mimiStart = clock.now
         let mimiDecoder = try MLModel(contentsOf: mimiURL, configuration: configuration())
         let end = clock.now
 
         let version = PocketVoiceStore.installedVersionNumber
         log.notice("""
-            load v\(version ?? "?", privacy: .public) stepContract \(cfg.stepContract ?? 1, privacy: .public): \
-            FlowLM \(ms(flowStart.duration(to: mimiStart)), privacy: .public) ms, \
+            load v\(version ?? "?", privacy: .public) stepContract \(cfg.stepContract ?? 1, privacy: .public) \
+            prefillLen \(prefillModel == nil ? 0 : cfg.prefillLen ?? 0, privacy: .public): FlowLM \(ms(flowStart.duration(to: mimiStart)), privacy: .public) ms, \
             Mimi \(ms(mimiStart.duration(to: end)), privacy: .public) ms
             """)
 
@@ -127,6 +147,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
             flowLoadSeconds: seconds(flowStart.duration(to: mimiStart)),
             mimiLoadSeconds: seconds(mimiStart.duration(to: end)),
             flowLM: flowLM,
+            prefillModel: prefillModel,
             mimiDecoder: mimiDecoder,
             tokenizer: tokenizer,
             promptKV: promptKV,
@@ -140,26 +161,54 @@ final class PocketSpeechEngine: @unchecked Sendable {
         return PocketTokenizer.chunkText(normalized).map(PocketTextNormalizer.cleanChunk).filter { !$0.isEmpty }
     }
 
-    /// One text chunk to 24 kHz PCM, with its timings.
-    func synthesizeChunk(text: String) throws -> (pcm: [Float], stats: ChunkStats) {
+    /// One text chunk to 24 kHz PCM, with its timings. With `early`, the chunk's first `earlyFrames` frames are
+    /// decoded as soon as they're generated and passed to `early` (with the 5 ms fade-in); the returned PCM is then
+    /// the rest of the chunk, from sample `earlyFrames * samplesPerFrame`. Mimi is causal, so the two join without a
+    /// seam. A chunk that ends before `earlyFrames` is returned whole and `early` isn't called.
+    func synthesizeChunk(
+        text: String,
+        early: (([Float]) -> Void)? = nil
+    ) throws -> (pcm: [Float], stats: ChunkStats) {
         var stats = ChunkStats()
         let tokenIDs = tokenizer.encode(text)
         guard !tokenIDs.isEmpty else { return ([], stats) }
 
         let clock = ContinuousClock()
         let start = clock.now
+        var earlyMimi = Duration.zero
+        var earlySamples = 0
+        let earlyHandler: (([Float]) throws -> Void)? = early.map { early in
+            { latents in
+                let decodeStart = clock.now
+                let pcm = try self.decodeMimi(latents, fadeIn: true)
+                let decodeEnd = clock.now
+                earlyMimi = decodeStart.duration(to: decodeEnd)
+                stats.earlyDecodeMs = Self.ms(start.duration(to: decodeEnd))
+                earlySamples = pcm.count
+                early(pcm)
+            }
+        }
         let step = config.usesStateCache ? try makeStatefulStep() : try makeLegacyStep()
-        let generated = try generateLatents(tokenIDs: tokenIDs, step: step)
+        let generated = try generateLatents(tokenIDs: tokenIDs, step: step, early: earlyHandler)
         let mimiStart = clock.now
-        let pcm = try decodeMimi(generated.latents)
+        let frames = generated.latents.count / config.ldim
+        var pcm: [Float]
+        if earlySamples > 0 {
+            pcm = frames > Self.earlyFrames
+                ? Array(try decodeMimi(generated.latents, fadeIn: false).dropFirst(earlySamples))
+                : []
+        } else {
+            pcm = try decodeMimi(generated.latents, fadeIn: true)
+        }
         let end = clock.now
 
         stats.textTokens = generated.textTokens
+        stats.prefillCalls = generated.prefillCalls
         stats.prefillMs = Self.ms(generated.prefill)
-        stats.frames = generated.latents.count / config.ldim
-        stats.generateMs = Self.ms(generated.frames)
-        stats.mimiMs = Self.ms(mimiStart.duration(to: end))
-        stats.audioSeconds = Double(pcm.count) / Double(config.sampleRate)
+        stats.frames = frames
+        stats.generateMs = Self.ms(generated.frames - earlyMimi)
+        stats.mimiMs = Self.ms(mimiStart.duration(to: end) + earlyMimi)
+        stats.audioSeconds = Double(earlySamples + pcm.count) / Double(config.sampleRate)
         stats.totalMs = Self.ms(start.duration(to: end))
         return (pcm, stats)
     }
@@ -174,6 +223,9 @@ final class PocketSpeechEngine: @unchecked Sendable {
         let noise: UnsafeMutablePointer<Float>
         /// Sets `pos` (and, for the old contract, the mask), runs the model and keeps the new KV.
         let run: (Int) throws -> MLFeatureProvider
+        /// Up to `prefillLen` text tokens from a cache slot in one `prefill` call, on the same state (v2.1.0+).
+        var prefill: ((ArraySlice<Int32>, Int) throws -> Void)?
+        var prefillLen = 0
         /// Keeps the input arrays alive for the pointers above.
         let arrays: [MLMultiArray]
     }
@@ -244,10 +296,29 @@ final class PocketSpeechEngine: @unchecked Sendable {
             "pos": MLFeatureValue(multiArray: posArr),
         ])
         let model = flowLM
-        return step(inputs: inputs, extra: [posArr]) { pos in
+        var result = step(inputs: inputs, extra: [posArr]) { pos in
             posPtr[0] = Int32(pos)
             return try model.prediction(from: provider, using: state)
         }
+        if let prefillModel, let prefillLen = config.prefillLen, prefillLen > 0 {
+            let idsArr = try MLMultiArray(shape: [1, NSNumber(value: prefillLen)], dataType: .int32)
+            let idsPtr = idsArr.dataPointer.bindMemory(to: Int32.self, capacity: prefillLen)
+            let prefillPos = try MLMultiArray(shape: [1], dataType: .int32)
+            let prefillPosPtr = prefillPos.dataPointer.bindMemory(to: Int32.self, capacity: 1)
+            let prefillProvider = try MLDictionaryFeatureProvider(dictionary: [
+                "text_ids": MLFeatureValue(multiArray: idsArr),
+                "pos": MLFeatureValue(multiArray: prefillPos),
+            ])
+            result.prefillLen = prefillLen
+            result.prefill = { tokens, pos in
+                idsPtr.initialize(repeating: 0, count: prefillLen)
+                for (index, token) in tokens.enumerated() { idsPtr[index] = token }
+                prefillPosPtr[0] = Int32(pos)
+                _ = try prefillModel.prediction(from: prefillProvider, using: state)
+                withExtendedLifetime(idsArr) {}
+            }
+        }
+        return result
     }
 
     /// `stepContract` nil/1: the whole KV cache in, `new_k`/`new_v` copied back after each call; float `pos` and mask.
@@ -326,8 +397,9 @@ final class PocketSpeechEngine: @unchecked Sendable {
     /// `pos == maxSeqLen`.
     private func generateLatents(
         tokenIDs: [Int32],
-        step: Step
-    ) throws -> (latents: [Float], textTokens: Int, prefill: Duration, frames: Duration) {
+        step: Step,
+        early: (([Float]) throws -> Void)?
+    ) throws -> (latents: [Float], textTokens: Int, prefillCalls: Int, prefill: Duration, frames: Duration) {
         let ldim = config.ldim
         let maxSeq = config.maxSeqLen
         var pos = config.promptLen
@@ -339,12 +411,25 @@ final class PocketSpeechEngine: @unchecked Sendable {
         step.useText[0] = 1.0
         step.noise.initialize(repeating: 0, count: ldim)
         var textTokens = 0
-        for tid in tokenIDs {
-            if Task.isCancelled || pos >= maxSeq { break }
-            step.textID[0] = tid
-            _ = try step.run(pos)
-            pos += 1
-            textTokens += 1
+        var prefillCalls = 0
+        if let prefill = step.prefill {
+            var index = 0
+            while index < tokenIDs.count, pos < maxSeq, !Task.isCancelled {
+                let n = min(step.prefillLen, tokenIDs.count - index, maxSeq - pos)
+                try prefill(tokenIDs[index..<(index + n)], pos)
+                pos += n
+                index += n
+                textTokens += n
+                prefillCalls += 1
+            }
+        } else {
+            for tid in tokenIDs {
+                if Task.isCancelled || pos >= maxSeq { break }
+                step.textID[0] = tid
+                _ = try step.run(pos)
+                pos += 1
+                textTokens += 1
+            }
         }
         let framesStart = clock.now
 
@@ -384,15 +469,21 @@ final class PocketSpeechEngine: @unchecked Sendable {
             if let eosStep, frame >= eosStep + 2 {
                 break
             }
+            if let early, frame + 1 == Self.earlyFrames {
+                try early(generatedLatents)
+            }
         }
         withExtendedLifetime(step.arrays) {}
-        return (generatedLatents, textTokens, start.duration(to: framesStart), framesStart.duration(to: clock.now))
+        return (
+            generatedLatents, textTokens, prefillCalls, start.duration(to: framesStart), framesStart.duration(to: clock.now)
+        )
     }
 
     // MARK: - Mimi
 
-    /// Mimi decode `[1, mimiChunkFrames, ldim]` -> `[1, 1, 245760]`, cut to the generated frames, with a 5 ms fade-in.
-    private func decodeMimi(_ generatedLatents: [Float]) throws -> [Float] {
+    /// Mimi decode `[1, mimiChunkFrames, ldim]` (zero-padded) -> `[1, 1, 245760]`, cut to the generated frames, with an
+    /// optional 5 ms fade-in.
+    private func decodeMimi(_ generatedLatents: [Float], fadeIn: Bool) throws -> [Float] {
         let ldim = config.ldim
         let nFrames = generatedLatents.count / ldim
         guard nFrames > 0 else { return [] }
@@ -428,7 +519,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
         }
 
         // Apply 5 ms (120-sample at 24 kHz) linear fade-in to avoid any initial step click.
-        let fadeSamples = min(120, pcm.count)
+        let fadeSamples = fadeIn ? min(120, pcm.count) : 0
         if fadeSamples > 0 {
             for i in 0..<fadeSamples {
                 pcm[i] *= Float(i) / Float(fadeSamples)

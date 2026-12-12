@@ -34,7 +34,12 @@ struct PocketSpeechStats: Sendable {
         let prefill = chunks.reduce(0) { $0 + $1.prefillMs }
         let generate = chunks.reduce(0) { $0 + $1.generateMs }
         let mimi = chunks.reduce(0) { $0 + $1.mimiMs }
-        lines.append("text \(Self.ms(tokens > 0 ? prefill / Double(tokens) : 0)) ms/token · audio "
+        let calls = chunks.reduce(0) { $0 + $1.prefillCalls }
+        let perCall = calls > 0 ? " (\(calls) prefill calls, \(Self.ms(prefill / Double(calls))) ms/call)" : ""
+        if let early = chunks.first?.earlyDecodeMs {
+            lines.append("first \(PocketSpeechEngine.earlyFrames) frames decoded early at \(Self.ms(early)) ms")
+        }
+        lines.append("text \(Self.ms(tokens > 0 ? prefill / Double(tokens) : 0)) ms/token\(perCall) · audio "
                      + "\(Self.ms(frames > 0 ? generate / Double(frames) : 0)) ms/frame · Mimi "
                      + "\(Int(chunks.isEmpty ? 0 : mimi / Double(chunks.count))) ms/chunk (averages)")
         for (index, chunk) in chunks.enumerated() {
@@ -46,9 +51,13 @@ struct PocketSpeechStats: Sendable {
     static func line(for chunk: PocketSpeechEngine.ChunkStats, index: Int) -> String {
         let perToken = chunk.textTokens > 0 ? chunk.prefillMs / Double(chunk.textTokens) : 0
         let perFrame = chunk.frames > 0 ? chunk.generateMs / Double(chunk.frames) : 0
-        return "chunk \(index + 1): \(chunk.textTokens) tokens \(ms(perToken)) ms · \(chunk.frames) frames "
+        let prefill = chunk.prefillCalls > 0
+            ? " (\(chunk.prefillCalls) prefill × \(ms(chunk.prefillMs / Double(chunk.prefillCalls))) ms)"
+            : ""
+        let early = chunk.earlyDecodeMs.map { " · early decode at \(Int($0)) ms" } ?? ""
+        return "chunk \(index + 1): \(chunk.textTokens) tokens \(ms(perToken)) ms\(prefill) · \(chunk.frames) frames "
             + "\(ms(perFrame)) ms · Mimi \(Int(chunk.mimiMs)) ms · \(seconds(chunk.audioSeconds)) s audio in "
-            + "\(seconds(chunk.totalMs / 1000)) s"
+            + "\(seconds(chunk.totalMs / 1000)) s\(early)"
     }
 
     private static func seconds(_ value: Double) -> String { String(format: "%.2f", value) }
