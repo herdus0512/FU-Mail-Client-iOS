@@ -11,7 +11,7 @@ and this shows the same conversations and cards. For personal use: installed thr
 - **iOS 27 and later**, iPhone and iPad. SwiftUI, SF Mono for the chat and cards (the standard iOS
   font where you type: the message bar and search), no third-party code.
 
-> **Status: 6.4.9, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
+> **Status: 6.4.10, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
 > conversations, the chat, every card with its buttons (mail,
 > drafts, events, notes, CRM, tasks) and the draft editor, side by side on the iPad in landscape. See
 > [docs/PLAN.md](docs/PLAN.md) and [Versions](#versions).
@@ -261,6 +261,7 @@ one counts this app's own fixes.
 
 | Version | Date | What changed |
 | ------- | ---- | ------------ |
+| 6.4.10 | 2026-12-12 | **Pocket TTS voice v2.1.0:** the text of each chunk goes through the step model's new `prefill` function 32 tokens at a time, and the first chunk's first 16 frames are decoded and played early, so offline Speak starts sooner (older bundles still play). Settings → **Voice (TTS)** adds **Test Offline Voice** (skips Cloud TTS) and a copyable **Last offline voice run** report: load times, first audio, ms per text token and prefill call, ms per audio frame, Mimi ms, real-time factor, one line per chunk. Mimi now runs on the Neural Engine for every bundle and accepts float16 output. |
 | 6.4.9 | 2026-12-12 | **Pocket TTS voice v2.0.0:** the offline voice bundle (~152 MB) with the KV cache as Core ML state and Mimi in FP16, both on the Neural Engine. Settings → **Voice (TTS)** offers **Update Voice to v2.0.0** when the installed bundle is older (asking first on cellular or a hotspot); older bundles still play, and a v2.0.0 that FU Memo installed is used with no second download. Offline Speak now plays each chunk as soon as it is ready instead of after the whole text. Per-chunk timings and load times are logged (Console: `com.h3rdus.fumail`, `PocketTTS`). |
 | 6.4.8 | 2026-12-12 | **Offline model v2.1.0:** the LFM2.5 1.2B bundle (~922 MB, same model and output, ~3.7× faster decoding on the Neural Engine). Settings → **Offline Summary** offers **Update to v2.1.0** when the installed bundle is older (asking first on cellular or a hotspot), and recognises a v2.1.0 that FU Memo already installed, with no second download. The model is released before its files are replaced; the warm-up after a download or update runs one prefill and one decode step (about a minute, once). |
 | 6.4.7 | 2026-12-06 | **Pocket TTS time normalization:** expanded 24-hour times (`17:00` → `five PM`, `14:45` → `two forty-five PM`, `09:00` → `nine o'clock`, `00:00` → `midnight`), time ranges (`14:00–15:00` → `two PM to three PM`), and hour-only times (`2pm` → `two PM`). |
