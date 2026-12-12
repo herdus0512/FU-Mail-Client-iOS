@@ -1,13 +1,19 @@
 import Foundation
+import FUMailKit
+import Network
 
-/// The offline LFM2.5 1.2B summary model: `lfm25-1.2b-ios.zip` (`v2.0.0`, built by FU-LLM-iOS) installed into
+/// The offline LFM2.5 1.2B summary model: `lfm25-1.2b-ios.zip` (`v2.1.0`, built by FU-LLM-iOS) installed into
 /// `group.com.h3rdus.fuapp/LLM/`, shared with FU Memo. Unlike the voice it's only downloaded when the user taps
-/// Download in Settings. The bundle contract (functions, inputs, `manifest.json`) is in FU-LLM-iOS's README.
+/// Download (or Update) in Settings. The bundle contract (functions, inputs, `manifest.json`) is in FU-LLM-iOS's README.
 enum GemmaModelStore {
-    static let bundleURL = URL(string: "https://tts.cooltym.net/lfm25-1.2b-ios.zip")!
-    /// The size of `lfm25-1.2b-ios.zip`, for progress when the server sends no Content-Length. Update it with the bundle.
-    static let expectedDownloadBytes: Int64 = 607_128_060
-    static let approximateDownloadSize = "~610 MB"
+    /// The bundle version this build expects. An installed bundle with a lower `manifest.json` version shows
+    /// "Update available" in Settings. Update it, `expectedDownloadBytes` and the doc comment with each new bundle.
+    static let bundleVersion = "2.1.0"
+    /// `?v=` keeps the CDN from serving an older zip after a new bundle is uploaded.
+    static let bundleURL = URL(string: "https://tts.cooltym.net/lfm25-1.2b-ios.zip?v=\(bundleVersion)")!
+    /// The size of `lfm25-1.2b-ios.zip` v2.1.0, for progress when the server sends no Content-Length.
+    static let expectedDownloadBytes: Int64 = 966_639_260
+    static let approximateDownloadSize = "~922 MB"
 
     private static let useLocalLLMDefaultsKey = "use_local_llm"
     private static let preparedFingerprintKey = "gemma_prepared_fingerprint"
@@ -54,14 +60,44 @@ enum GemmaModelStore {
         return try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url))
     }
 
-    static var installedVersion: String? {
+    /// The installed bundle's `manifest.json` version, e.g. "2.1.0".
+    static var installedVersionNumber: String? {
         guard isInstalled, let version = try? loadManifest().version, !version.isEmpty else { return nil }
-        return "v\(version)"
+        return version
+    }
+
+    static var installedVersion: String? {
+        installedVersionNumber.map { "v\($0)" }
+    }
+
+    /// Whether the installed bundle is older than `bundleVersion` (or has no version). False when FU Memo has
+    /// already installed the new one in the shared folder, so it isn't downloaded twice.
+    static var isUpdateAvailable: Bool {
+        guard isInstalled else { return false }
+        guard let installed = installedVersionNumber else { return true }
+        return BundleVersion.compare(installed, bundleVersion) == .orderedAscending
+    }
+
+    /// Whether the current network is cellular or otherwise metered (a Personal Hotspot, Low Data Mode), so the
+    /// ~922 MB download should be confirmed first.
+    static func isOnExpensiveNetwork() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let monitor = NWPathMonitor()
+            let queue = DispatchQueue(label: "com.h3rdus.fumail.llm.netcheck")
+            nonisolated(unsafe) var resumed = false
+            monitor.pathUpdateHandler = { path in
+                guard !resumed else { return }
+                resumed = true
+                monitor.cancel()
+                continuation.resume(returning: path.isExpensive || path.isConstrained)
+            }
+            monitor.start(queue: queue)
+        }
     }
 
     // MARK: - Prepared (the Neural Engine compile, cached by iOS)
 
-    /// Changes with the bundle, the app build and iOS, after which iOS may compile the model again (~40 s).
+    /// Changes with the bundle, the app build and iOS, after which iOS may compile the model again (about a minute).
     private static var fingerprint: String {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         return "\(installedVersion ?? "?")|\(build)|\(ProcessInfo.processInfo.operatingSystemVersionString)"
@@ -92,16 +128,23 @@ enum GemmaModelStore {
 
     // MARK: - Install / remove
 
-    /// Downloads and installs the bundle (`force` re-downloads it). The loaded model is released before the swap.
+    /// Downloads and installs the bundle (`force` re-downloads it). Before the files are replaced, the loaded model
+    /// is released and any summary still running finishes; new summaries wait for the swap to end.
     static func install(force: Bool, progress: @escaping @Sendable (Double) -> Void) async throws {
-        _ = try await installer.install(
-            force: force,
-            beforeSwap: {
-                await GemmaSummaryEngine.shared.release()
-                clearPrepared()
-            },
-            progress: progress
-        )
+        do {
+            _ = try await installer.install(
+                force: force,
+                beforeSwap: {
+                    await GemmaSummaryEngine.shared.beginReplacement()
+                    clearPrepared()
+                },
+                progress: progress
+            )
+        } catch {
+            await GemmaSummaryEngine.shared.endReplacement()
+            throw error
+        }
+        await GemmaSummaryEngine.shared.endReplacement()
     }
 
     static func remove() async throws {

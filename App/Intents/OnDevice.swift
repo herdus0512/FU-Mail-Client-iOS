@@ -21,7 +21,7 @@ enum OnDeviceSummary {
     private static let maxContentCharacters = 12_000
 
     /// - Parameters:
-    ///   - allowsSlowOfflineModel: false (for Siri) skips Gemma when its slow first load (~40 s) is likely.
+    ///   - allowsSlowOfflineModel: false (for Siri) skips Gemma when its slow first load (about a minute) is likely.
     ///   - onStatus: progress words to show while it works ("Preparing offline model…"), or nil to clear them.
     static func summarize(
         _ kind: QuickLook,

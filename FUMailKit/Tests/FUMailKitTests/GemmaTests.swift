@@ -253,3 +253,14 @@ final class ZipExtractorTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: out.appendingPathComponent("manifest.json"), encoding: .utf8), "x")
     }
 }
+
+final class BundleVersionTests: XCTestCase {
+    func testComparesDottedVersions() {
+        XCTAssertEqual(BundleVersion.compare("2.0.0", "2.1.0"), .orderedAscending)
+        XCTAssertEqual(BundleVersion.compare("2.1.0", "2.1.0"), .orderedSame)
+        XCTAssertEqual(BundleVersion.compare("2.1", "2.1.0"), .orderedSame)
+        XCTAssertEqual(BundleVersion.compare("2.10.0", "2.9.1"), .orderedDescending)
+        XCTAssertEqual(BundleVersion.compare("v2.1.0", "2.1.0"), .orderedSame)
+        XCTAssertEqual(BundleVersion.compare("1.0.0", "2.1.0"), .orderedAscending)
+    }
+}

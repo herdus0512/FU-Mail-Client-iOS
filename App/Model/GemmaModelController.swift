@@ -1,8 +1,9 @@
 import Foundation
 import Observation
 
-/// Drives Settings' offline-model rows: download (with progress), prepare, refresh and delete. Shared, so a download
-/// keeps going and shows its progress again when Settings is closed and reopened.
+/// Drives Settings' offline-model rows: download or update (with progress), warm-up, refresh and delete. Shared, so a
+/// download keeps going and shows its progress again when Settings is closed and reopened. Nothing downloads on its
+/// own: an update is offered in Settings and starts only when tapped.
 @MainActor
 @Observable
 final class GemmaModelController {
@@ -17,7 +18,10 @@ final class GemmaModelController {
 
     private(set) var phase: Phase = .idle
     private(set) var isInstalled = GemmaModelStore.isInstalled
+    private(set) var isUpdateAvailable = GemmaModelStore.isUpdateAvailable
     private(set) var detail = ""
+    /// The installed version last seen, to notice FU Memo replacing the shared bundle.
+    private var seenVersion = GemmaModelStore.installedVersionNumber
 
     var isBusy: Bool {
         switch phase {
@@ -30,10 +34,17 @@ final class GemmaModelController {
         refreshDetail()
     }
 
-    /// Re-reads what's installed (FU Memo may have changed the shared folder).
+    /// Re-reads what's installed (FU Memo may have changed the shared folder: then the new version is recognised, with
+    /// no second download, and this app's loaded copy of the old one is released).
     func refresh() {
         guard !isBusy else { return }
         isInstalled = GemmaModelStore.isInstalled
+        isUpdateAvailable = GemmaModelStore.isUpdateAvailable
+        let version = GemmaModelStore.installedVersionNumber
+        if version != seenVersion {
+            seenVersion = version
+            Task { await GemmaSummaryEngine.shared.release() }
+        }
         refreshDetail()
     }
 
@@ -52,17 +63,21 @@ final class GemmaModelController {
                     }
                 }
                 isInstalled = true
+                isUpdateAvailable = GemmaModelStore.isUpdateAvailable
+                seenVersion = GemmaModelStore.installedVersionNumber
                 refreshDetail()
                 try await prepare()
             } catch {
                 phase = .failed("Download failed: \(error.localizedDescription)")
                 isInstalled = GemmaModelStore.isInstalled
+                isUpdateAvailable = GemmaModelStore.isUpdateAvailable
                 refreshDetail()
             }
         }
     }
 
-    /// Loads both functions once (the ~40 s Neural Engine compile) and measures the compute plan.
+    /// The warm-up: loads both functions and runs one prefill and one decode step (the Neural Engine compile, about a
+    /// minute once), and measures the compute plan.
     func prepareNow() {
         guard !isBusy, isInstalled else { return }
         Task {
@@ -84,6 +99,8 @@ final class GemmaModelController {
                 phase = .failed("Delete failed: \(error.localizedDescription)")
             }
             isInstalled = GemmaModelStore.isInstalled
+            isUpdateAvailable = GemmaModelStore.isUpdateAvailable
+            seenVersion = GemmaModelStore.installedVersionNumber
             refreshDetail()
         }
     }
@@ -106,12 +123,14 @@ final class GemmaModelController {
             return
         }
         let version = GemmaModelStore.installedVersion.map { "\($0) • " } ?? ""
-        if GemmaModelStore.isPrepared, let plan = GemmaModelStore.preparedComputePlan {
+        if GemmaModelStore.isUpdateAvailable {
+            detail = version + "Update available (v\(GemmaModelStore.bundleVersion))"
+        } else if GemmaModelStore.isPrepared, let plan = GemmaModelStore.preparedComputePlan {
             detail = version + plan
         } else if GemmaModelStore.isPrepared {
             detail = version + "Ready"
         } else {
-            detail = version + "Prepares on first use (~40 s)"
+            detail = version + "Prepares on first use (~1 min)"
         }
     }
 }

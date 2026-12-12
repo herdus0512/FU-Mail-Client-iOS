@@ -25,6 +25,8 @@ struct SettingsView: View {
     @State private var confirmForget = false
     @State private var useLocalLLM = GemmaModelStore.useLocalLLM
     @State private var confirmDeleteGemma = false
+    /// A download or update asked for on cellular (or another metered network): `force`, waiting for confirmation.
+    @State private var cellularDownloadForce: Bool?
     private var gemma = GemmaModelController.shared
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -235,7 +237,22 @@ struct SettingsView: View {
             .confirmationDialog("Delete the offline model?", isPresented: $confirmDeleteGemma, titleVisibility: .visible) {
                 Button("Delete Offline Model", role: .destructive) { gemma.delete() }
             } message: {
-                Text("Frees about 650 MB. FU Memo uses the same copy, so it's removed there too.")
+                Text("Frees about 930 MB. FU Memo uses the same copy, so it's removed there too.")
+            }
+            .confirmationDialog(
+                "Download \(GemmaModelStore.approximateDownloadSize) on cellular?",
+                isPresented: Binding(
+                    get: { cellularDownloadForce != nil },
+                    set: { if !$0 { cellularDownloadForce = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Download Now") {
+                    if let force = cellularDownloadForce { gemma.download(force: force) }
+                    cellularDownloadForce = nil
+                }
+            } message: {
+                Text("This network looks like cellular or a hotspot. The offline model is large; Wi-Fi is better.")
             }
             .confirmationDialog("Forget the token?", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("Forget token", role: .destructive) {
@@ -374,7 +391,8 @@ extension SettingsView {
             case .preparing:
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Preparing offline model… (about 40 s, once)")
+                    Text("Preparing offline model… This takes about a minute, once. Keep FU Mail open and the "
+                         + "screen on until it's done.")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -386,17 +404,25 @@ extension SettingsView {
                 EmptyView()
             }
             if gemma.isInstalled {
+                if gemma.isUpdateAvailable {
+                    Button("Update to v\(GemmaModelStore.bundleVersion) (\(GemmaModelStore.approximateDownloadSize))") {
+                        startDownload(force: true)
+                    }
+                    .disabled(gemma.isBusy)
+                }
                 if !GemmaModelStore.isPrepared {
                     Button("Prepare Now") { gemma.prepareNow() }
                         .disabled(gemma.isBusy)
                 }
-                Button("Refresh Offline Model") { gemma.download(force: true) }
-                    .disabled(gemma.isBusy)
+                if !gemma.isUpdateAvailable {
+                    Button("Refresh Offline Model") { startDownload(force: true) }
+                        .disabled(gemma.isBusy)
+                }
                 Button("Delete Offline Model", role: .destructive) { confirmDeleteGemma = true }
                     .disabled(gemma.isBusy)
             } else {
                 Button("Download Offline Model (\(GemmaModelStore.approximateDownloadSize))") {
-                    gemma.download(force: false)
+                    startDownload(force: false)
                 }
                 .disabled(gemma.isBusy)
             }
@@ -408,5 +434,16 @@ extension SettingsView {
                  + "app.")
         }
         .onAppear { gemma.refresh() }
+    }
+
+    /// Downloads right away on Wi-Fi; on cellular or a hotspot, asks first.
+    private func startDownload(force: Bool) {
+        Task {
+            if await GemmaModelStore.isOnExpensiveNetwork() {
+                cellularDownloadForce = force
+            } else {
+                gemma.download(force: force)
+            }
+        }
     }
 }

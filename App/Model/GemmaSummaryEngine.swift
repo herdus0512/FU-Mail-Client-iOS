@@ -7,8 +7,11 @@ import UIKit
 /// FU-LLM-iOS's recommended lifecycle, since it stays large while loaded and the cloud/on-device preference applies:
 /// - not loaded at launch; loaded only when a summary falls back to it,
 /// - released 60 s after the last use, on memory warnings and when the app goes to the background,
-/// - prepared once after download (`prepare()`: load both functions, then release), which compiles it for the Neural
-///   Engine (~40 s; iOS caches it, but may do it again after an app or iOS update).
+/// - warmed up once after download or update (`prepare()`: load both functions, run one prefill and one decode step,
+///   then release), which compiles it for the Neural Engine (about a minute; iOS caches it for the signed app, so
+///   later loads take well under a second, but may do it again after an app or iOS update),
+/// - released, and kept from loading, while its files are replaced (`beginReplacement()` / `endReplacement()`),
+///   and dropped when FU Memo has installed another version in the shared folder.
 actor GemmaSummaryEngine {
     static let shared = GemmaSummaryEngine()
 
@@ -27,14 +30,17 @@ actor GemmaSummaryEngine {
     private var loading: Task<Loaded, Error>?
     private var releaseTask: Task<Void, Never>?
     private var activeRuns = 0
+    private var isReplacing = false
 
     enum EngineError: Error, LocalizedError {
         case notInstalled
+        case updating
         case missingOutput(String)
 
         var errorDescription: String? {
             switch self {
             case .notInstalled: return "the offline model isn't downloaded"
+            case .updating: return "the offline model is being updated"
             case .missingOutput(let name): return "the model gave no \(name)"
             }
         }
@@ -50,6 +56,7 @@ actor GemmaSummaryEngine {
             activeRuns -= 1
             scheduleRelease()
         }
+        dropIfVersionChanged()
         if loaded == nil, !GemmaModelStore.isPrepared {
             await onPreparing()
         }
@@ -79,16 +86,25 @@ actor GemmaSummaryEngine {
         return GemmaGenerator.cleanSummary(engine.tokenizer.decode(output))
     }
 
-    /// Loads both functions once (the Neural Engine compile), measures the compute plan, then releases them.
-    /// Returns the compute plan summary.
+    /// The warm-up after a download or update: loads both functions (the Neural Engine compile, about a minute the
+    /// first time), runs one `prefill` chunk and one `decode` step on a throwaway KV-cache state so iOS finishes
+    /// compiling both, measures the compute plan, then releases the model. Returns the compute plan summary.
     func prepare() async throws -> String {
         release()
-        guard GemmaModelStore.isInstalled, let dir = GemmaModelStore.directory else { throw EngineError.notInstalled }
-        let manifest = try GemmaModelStore.loadManifest()
-        let modelURL = dir.appendingPathComponent(manifest.model)
-        _ = try await MLModel.load(contentsOf: modelURL, configuration: Self.configuration(function: "prefill"))
-        _ = try await MLModel.load(contentsOf: modelURL, configuration: Self.configuration(function: "decode"))
-        let plan = await Self.computePlanSummary(modelURL: modelURL)
+        guard !isReplacing else { throw EngineError.updating }
+        let engine = try await Self.load()
+        let manifest = engine.manifest
+        let step = try GemmaCoreMLStep(
+            prefill: engine.prefill,
+            decode: engine.decode,
+            prefillChunk: manifest.prefillChunk,
+            lmHeadChunks: manifest.lmHeadChunks
+        )
+        try await step.prefill(Array(repeating: manifest.bosTokenId, count: manifest.prefillChunk), at: 0)
+        _ = try await step.decode(manifest.bosTokenId, at: manifest.prefillChunk)
+
+        guard let dir = GemmaModelStore.directory else { throw EngineError.notInstalled }
+        let plan = await Self.computePlanSummary(modelURL: dir.appendingPathComponent(manifest.model))
         GemmaModelStore.markPrepared(computePlan: plan)
         return plan
     }
@@ -98,6 +114,21 @@ actor GemmaSummaryEngine {
         releaseTask?.cancel()
         releaseTask = nil
         loaded = nil
+    }
+
+    /// Before the model's files are replaced: releases the model, waits for running summaries to finish and keeps new
+    /// ones from loading it until `endReplacement()`.
+    func beginReplacement() async {
+        isReplacing = true
+        release()
+        loading?.cancel()
+        while activeRuns > 0 {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    func endReplacement() {
+        isReplacing = false
     }
 
     /// Releases the model when the app goes to the background or memory runs low. Call once at launch.
@@ -127,13 +158,24 @@ actor GemmaSummaryEngine {
         loaded = nil
     }
 
+    /// FU Memo may have installed another bundle version in the shared folder since this app loaded the model.
+    private func dropIfVersionChanged() {
+        guard let loaded else { return }
+        let current = try? GemmaModelStore.loadManifest().version
+        if current != loaded.manifest.version {
+            self.loaded = nil
+        }
+    }
+
     private func loadIfNeeded() async throws -> Loaded {
+        if isReplacing { throw EngineError.updating }
         if let loaded { return loaded }
         if let loading { return try await loading.value }
         let task = Task { try await Self.load() }
         loading = task
         defer { loading = nil }
         let result = try await task.value
+        if isReplacing { throw EngineError.updating }
         loaded = result
         GemmaModelStore.markPrepared()
         return result
