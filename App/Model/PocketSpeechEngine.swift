@@ -412,24 +412,25 @@ final class PocketSpeechEngine: @unchecked Sendable {
         step.noise.initialize(repeating: 0, count: ldim)
         var textTokens = 0
         var prefillCalls = 0
+        // With `prefill`, `prefillLen` tokens per call while a whole (padded) call fits before maxSeq; tokens left
+        // over, or all of them without the function, go through `main` one at a time.
+        var next = 0
         if let prefill = step.prefill {
-            var index = 0
-            while index < tokenIDs.count, pos < maxSeq, !Task.isCancelled {
-                let n = min(step.prefillLen, tokenIDs.count - index, maxSeq - pos)
-                try prefill(tokenIDs[index..<(index + n)], pos)
+            while next < tokenIDs.count, pos + step.prefillLen <= maxSeq, !Task.isCancelled {
+                let n = min(step.prefillLen, tokenIDs.count - next)
+                try prefill(tokenIDs[next..<(next + n)], pos)
                 pos += n
-                index += n
+                next += n
                 textTokens += n
                 prefillCalls += 1
             }
-        } else {
-            for tid in tokenIDs {
-                if Task.isCancelled || pos >= maxSeq { break }
-                step.textID[0] = tid
-                _ = try step.run(pos)
-                pos += 1
-                textTokens += 1
-            }
+        }
+        for tid in tokenIDs[next...] {
+            if Task.isCancelled || pos >= maxSeq { break }
+            step.textID[0] = tid
+            _ = try step.run(pos)
+            pos += 1
+            textTokens += 1
         }
         let framesStart = clock.now
 
@@ -546,11 +547,20 @@ final class PocketSpeechEngine: @unchecked Sendable {
             let flowConfig = configuration()
             let mimiConfig = configuration()
 
-            let flowSummary = try await summarizeComputePlan(
-                for: dir.appendingPathComponent("PocketFlowLMStep.mlmodelc"),
+            let flowURL = dir.appendingPathComponent("PocketFlowLMStep.mlmodelc")
+            var flowSummary = try await summarizeComputePlan(
+                for: flowURL,
                 label: "FlowLM",
                 configuration: flowConfig
             )
+            if let cfg = try? loadConfig(from: dir), cfg.usesStateCache, (cfg.prefillLen ?? 0) > 0 {
+                flowSummary += " • " + (try await summarizeComputePlan(
+                    for: flowURL,
+                    label: "prefill",
+                    configuration: configuration(function: "prefill"),
+                    function: "prefill"
+                ))
+            }
             let mimiSummary = try await summarizeComputePlan(
                 for: dir.appendingPathComponent("PocketMimiDecoder.mlmodelc"),
                 label: "Mimi",
@@ -570,7 +580,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
     private static func summarizeComputePlan(
         for compiledURL: URL,
         label: String,
-        configuration: MLModelConfiguration
+        configuration: MLModelConfiguration,
+        function: String = "main"
     ) async throws -> String {
         let plan = try await MLComputePlan.load(contentsOf: compiledURL, configuration: configuration)
         var npu = 0
@@ -588,7 +599,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
         }
 
         if case .program(let program) = plan.modelStructure {
-            if let main = program.functions["main"] {
+            if let main = program.functions[function] {
                 for op in main.block.operations {
                     tally(plan.deviceUsage(for: op)?.preferred)
                 }
