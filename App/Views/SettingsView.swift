@@ -29,6 +29,8 @@ struct SettingsView: View {
     @State private var cellularDownloadForce: Bool?
     /// A voice bundle refresh or update asked for on cellular (or another metered network), waiting for confirmation.
     @State private var confirmCellularVoiceRefresh = false
+    @State private var voiceTestSpeaker = Speaker()
+    @State private var voiceStats = PocketSpeechStats.lastReport
     private var gemma = GemmaModelController.shared
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -180,7 +182,7 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             Text(PocketVoiceStore.isUpdateAvailable
-                                 ? "Update Voice to v\(PocketVoiceStore.bundleVersion) (\(PocketVoiceStore.approximateDownloadSize))"
+                                 ? "Update Offline Voice to v\(PocketVoiceStore.bundleVersion) (\(PocketVoiceStore.approximateDownloadSize))"
                                  : "Refresh Voice Bundle")
                             Spacer()
                             if isRefreshingVoice {
@@ -202,6 +204,30 @@ struct SettingsView: View {
                     }
                     .task {
                         pocketComputeStatus = await PocketSpeechEngine.computePlanSummary()
+                    }
+                    if PocketVoiceStore.isInstalled {
+                        Button(voiceTestSpeaker.isSpeaking ? "Stop Test" : "Test Offline Voice") {
+                            if voiceTestSpeaker.isSpeaking {
+                                voiceTestSpeaker.stop()
+                            } else {
+                                voiceTestSpeaker.speak(Self.voiceTestText, offlineOnly: true)
+                            }
+                        }
+                        .disabled(isRefreshingVoice)
+                        if let note = voiceTestSpeaker.statusNote {
+                            Text(note)
+                                .appFont(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let voiceStats {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Last offline voice run")
+                            Text(voiceStats)
+                                .appFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                     }
                 } header: {
                     Text("Voice (TTS)")
@@ -271,6 +297,10 @@ struct SettingsView: View {
             } message: {
                 Text("FU Mail stops connecting until a new token is pasted.")
             }
+            .onReceive(NotificationCenter.default.publisher(for: PocketSpeechStats.didChange)) { _ in
+                voiceStats = PocketSpeechStats.lastReport
+            }
+            .onDisappear { voiceTestSpeaker.stop() }
             .onAppear {
                 if tailscaleURL.isEmpty { tailscaleURL = app.tailscaleURL }
             }
@@ -444,8 +474,12 @@ extension SettingsView {
         .onAppear { gemma.refresh() }
     }
 
+    private static let voiceTestText = "This is a test of the offline voice. It reads each part aloud as soon as it "
+        + "is ready, so you should hear it start within a second or so. The stats below show how long each part took."
+
     /// Re-downloads the Pocket TTS voice bundle (the update, when one is offered).
     private func refreshVoice() {
+        voiceTestSpeaker.stop()
         isRefreshingVoice = true
         voiceStatus = nil
         Task {

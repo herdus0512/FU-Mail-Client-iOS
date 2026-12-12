@@ -5,10 +5,9 @@ import os
 
 /// On-device Kyutai Pocket TTS (`en-AU`) CoreML speech engine. Supports both step contracts while FU Memo and FU Mail
 /// share one App Group download (FU-TTS-iOS README, "App contract"):
-/// - `stepContract` 2 (bundle v2.0.0+): the KV cache is Core ML state, `pos` is int32; both models run on
-///   `.cpuAndNeuralEngine` (Mimi is FP16).
-/// - `stepContract` nil/1 (older bundles): `kv_cache` in, `new_k`/`new_v` out, float `pos`, `attn_mask`; Mimi on
-///   `.cpuOnly` (that FP32 Mimi buzzes in FP16 on the Neural Engine).
+/// - `stepContract` 2 (bundle v2.0.0+): the KV cache is Core ML state, `pos` is int32.
+/// - `stepContract` nil/1 (older bundles): `kv_cache` in, `new_k`/`new_v` out, float `pos`, `attn_mask`.
+/// Both models load with `.cpuAndNeuralEngine` (Core ML puts what the Neural Engine can't run on the CPU).
 final class PocketSpeechEngine: @unchecked Sendable {
     struct Config: Decodable, Sendable {
         let sampleRate: Int
@@ -28,11 +27,26 @@ final class PocketSpeechEngine: @unchecked Sendable {
         var usesStateCache: Bool { (stepContract ?? 1) >= 2 }
     }
 
+    /// One text chunk's timings, for `PocketSpeechStats`.
+    struct ChunkStats: Sendable {
+        var textTokens = 0
+        var prefillMs = 0.0
+        var frames = 0
+        var generateMs = 0.0
+        var mimiMs = 0.0
+        var audioSeconds = 0.0
+        var totalMs = 0.0
+    }
+
     static let log = Logger(subsystem: "com.h3rdus.fumail", category: "PocketTTS")
 
     let config: Config
     /// The bundle's `manifest.json` version when loaded, to notice FU Memo installing another one.
     let bundleVersion: String?
+    /// How long `load()` took for each model; the first load after an update compiles for the Neural Engine.
+    let flowLoadSeconds: Double
+    let mimiLoadSeconds: Double
+    var stepContract: Int { config.stepContract ?? 1 }
     private let flowLM: MLModel
     private let mimiDecoder: MLModel
     private let tokenizer: PocketTokenizer
@@ -42,6 +56,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
     private init(
         config: Config,
         bundleVersion: String?,
+        flowLoadSeconds: Double,
+        mimiLoadSeconds: Double,
         flowLM: MLModel,
         mimiDecoder: MLModel,
         tokenizer: PocketTokenizer,
@@ -50,6 +66,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
     ) {
         self.config = config
         self.bundleVersion = bundleVersion
+        self.flowLoadSeconds = flowLoadSeconds
+        self.mimiLoadSeconds = mimiLoadSeconds
         self.flowLM = flowLM
         self.mimiDecoder = mimiDecoder
         self.tokenizer = tokenizer
@@ -66,12 +84,10 @@ final class PocketSpeechEngine: @unchecked Sendable {
         return try JSONDecoder().decode(Config.self, from: data)
     }
 
-    private static func modelConfigurations(for config: Config?) -> (flow: MLModelConfiguration, mimi: MLModelConfiguration) {
-        let flow = MLModelConfiguration()
-        flow.computeUnits = .cpuAndNeuralEngine
-        let mimi = MLModelConfiguration()
-        mimi.computeUnits = config?.usesStateCache == true ? .cpuAndNeuralEngine : .cpuOnly
-        return (flow, mimi)
+    private static func configuration() -> MLModelConfiguration {
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuAndNeuralEngine
+        return config
     }
 
     static func load() throws -> PocketSpeechEngine {
@@ -89,14 +105,13 @@ final class PocketSpeechEngine: @unchecked Sendable {
         let promptKV = try loadFloatArray(from: dir.appendingPathComponent("pocket_au_prompt_kv.bin"))
         let bosEmb = try loadFloatArray(from: dir.appendingPathComponent("pocket_bos_emb.bin"))
 
-        let configs = modelConfigurations(for: cfg)
         let flowURL = dir.appendingPathComponent("PocketFlowLMStep.mlmodelc")
         let mimiURL = dir.appendingPathComponent("PocketMimiDecoder.mlmodelc")
         let clock = ContinuousClock()
         let flowStart = clock.now
-        let flowLM = try MLModel(contentsOf: flowURL, configuration: configs.flow)
+        let flowLM = try MLModel(contentsOf: flowURL, configuration: configuration())
         let mimiStart = clock.now
-        let mimiDecoder = try MLModel(contentsOf: mimiURL, configuration: configs.mimi)
+        let mimiDecoder = try MLModel(contentsOf: mimiURL, configuration: configuration())
         let end = clock.now
 
         let version = PocketVoiceStore.installedVersionNumber
@@ -109,6 +124,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
         return PocketSpeechEngine(
             config: cfg,
             bundleVersion: version,
+            flowLoadSeconds: seconds(flowStart.duration(to: mimiStart)),
+            mimiLoadSeconds: seconds(mimiStart.duration(to: end)),
             flowLM: flowLM,
             mimiDecoder: mimiDecoder,
             tokenizer: tokenizer,
@@ -123,10 +140,11 @@ final class PocketSpeechEngine: @unchecked Sendable {
         return PocketTokenizer.chunkText(normalized).map(PocketTextNormalizer.cleanChunk).filter { !$0.isEmpty }
     }
 
-    /// One text chunk to 24 kHz PCM. Logs the chunk's timings (Console: subsystem com.h3rdus.fumail, PocketTTS).
-    func synthesizeChunk(text: String) throws -> [Float] {
+    /// One text chunk to 24 kHz PCM, with its timings.
+    func synthesizeChunk(text: String) throws -> (pcm: [Float], stats: ChunkStats) {
+        var stats = ChunkStats()
         let tokenIDs = tokenizer.encode(text)
-        guard !tokenIDs.isEmpty else { return [] }
+        guard !tokenIDs.isEmpty else { return ([], stats) }
 
         let clock = ContinuousClock()
         let start = clock.now
@@ -136,21 +154,14 @@ final class PocketSpeechEngine: @unchecked Sendable {
         let pcm = try decodeMimi(generated.latents)
         let end = clock.now
 
-        let frames = generated.latents.count / config.ldim
-        let compute = start.duration(to: end)
-        let audioSeconds = Double(pcm.count) / Double(config.sampleRate)
-        let textMs = generated.textTokens > 0 ? Self.ms(generated.prefill) / Double(generated.textTokens) : 0
-        let frameMs = frames > 0 ? Self.ms(generated.frames) / Double(frames) : 0
-        Self.log.notice("""
-            chunk \(generated.textTokens, privacy: .public) tokens, \(frames, privacy: .public) frames: \
-            \(textMs, format: .fixed(precision: 2), privacy: .public) ms/text token, \
-            \(frameMs, format: .fixed(precision: 2), privacy: .public) ms/audio frame, \
-            Mimi \(Self.ms(mimiStart.duration(to: end)), format: .fixed(precision: 1), privacy: .public) ms, \
-            \(audioSeconds, format: .fixed(precision: 2), privacy: .public) s audio / \
-            \(Self.seconds(compute), format: .fixed(precision: 2), privacy: .public) s compute = \
-            \(audioSeconds / max(Self.seconds(compute), 0.000_001), format: .fixed(precision: 1), privacy: .public)x
-            """)
-        return pcm
+        stats.textTokens = generated.textTokens
+        stats.prefillMs = Self.ms(generated.prefill)
+        stats.frames = generated.latents.count / config.ldim
+        stats.generateMs = Self.ms(generated.frames)
+        stats.mimiMs = Self.ms(mimiStart.duration(to: end))
+        stats.audioSeconds = Double(pcm.count) / Double(config.sampleRate)
+        stats.totalMs = Self.ms(start.duration(to: end))
+        return (pcm, stats)
     }
 
     // MARK: - FlowLM steps
@@ -408,9 +419,12 @@ final class PocketSpeechEngine: @unchecked Sendable {
         guard sampleCount > 0 else { return [] }
 
         var pcm = [Float](repeating: 0, count: sampleCount)
-        let audioPtr = audioArr.dataPointer.bindMemory(to: Float.self, capacity: sampleCount)
-        for i in 0..<sampleCount {
-            pcm[i] = audioPtr[i]
+        if audioArr.dataType == .float16 {
+            let audioPtr = audioArr.dataPointer.bindMemory(to: Float16.self, capacity: sampleCount)
+            for i in 0..<sampleCount { pcm[i] = Float(audioPtr[i]) }
+        } else {
+            let audioPtr = audioArr.dataPointer.bindMemory(to: Float.self, capacity: sampleCount)
+            for i in 0..<sampleCount { pcm[i] = audioPtr[i] }
         }
 
         // Apply 5 ms (120-sample at 24 kHz) linear fade-in to avoid any initial step click.
@@ -438,9 +452,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
             return "Compute plan requires iOS 17.4+"
         }
         do {
-            let configs = modelConfigurations(for: try? loadConfig(from: dir))
-            let flowConfig = configs.flow
-            let mimiConfig = configs.mimi
+            let flowConfig = configuration()
+            let mimiConfig = configuration()
 
             let flowSummary = try await summarizeComputePlan(
                 for: dir.appendingPathComponent("PocketFlowLMStep.mlmodelc"),

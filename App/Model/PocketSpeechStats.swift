@@ -1,0 +1,71 @@
+import Foundation
+
+/// The timings of the last offline Pocket TTS run, for Settings → Test Offline Voice and the FU-TTS-iOS comparison: model load times,
+/// time to first audio, ms per text token and per audio frame, Mimi ms and seconds of audio per second of compute,
+/// then one line per chunk. Each chunk is also logged (`PocketSpeechEngine.log`, subsystem com.h3rdus.fumail, category PocketTTS).
+/// Kept in this app's defaults so it survives a relaunch.
+struct PocketSpeechStats: Sendable {
+    var bundleVersion: String?
+    var stepContract: Int
+    /// nil when the voice was already loaded.
+    var flowLoadSeconds: Double?
+    var mimiLoadSeconds: Double?
+    /// From the start of synthesis (after loading) to the first chunk being scheduled for playback.
+    var firstAudioSeconds: Double?
+    var chunks: [PocketSpeechEngine.ChunkStats] = []
+
+    var report: String {
+        let time = Date().formatted(date: .omitted, time: .shortened)
+        let version = bundleVersion.map { "v\($0)" } ?? "unknown version"
+        var lines = ["\(time) · \(version), step contract \(stepContract)"]
+        if let flowLoadSeconds, let mimiLoadSeconds {
+            lines.append("loaded in \(Self.seconds(flowLoadSeconds + mimiLoadSeconds)) s (FlowLM "
+                         + "\(Self.seconds(flowLoadSeconds)) s, Mimi \(Self.seconds(mimiLoadSeconds)) s)")
+        } else {
+            lines.append("already loaded")
+        }
+        let audio = chunks.reduce(0) { $0 + $1.audioSeconds }
+        let compute = chunks.reduce(0) { $0 + $1.totalMs } / 1000
+        let first = firstAudioSeconds.map { "first audio \(Self.seconds($0)) s · " } ?? ""
+        let speed = compute > 0 ? String(format: "%.1f", audio / compute) : "–"
+        lines.append("\(first)\(Self.seconds(audio)) s of audio in \(Self.seconds(compute)) s → \(speed)× real time")
+        let tokens = chunks.reduce(0) { $0 + $1.textTokens }
+        let frames = chunks.reduce(0) { $0 + $1.frames }
+        let prefill = chunks.reduce(0) { $0 + $1.prefillMs }
+        let generate = chunks.reduce(0) { $0 + $1.generateMs }
+        let mimi = chunks.reduce(0) { $0 + $1.mimiMs }
+        lines.append("text \(Self.ms(tokens > 0 ? prefill / Double(tokens) : 0)) ms/token · audio "
+                     + "\(Self.ms(frames > 0 ? generate / Double(frames) : 0)) ms/frame · Mimi "
+                     + "\(Int(chunks.isEmpty ? 0 : mimi / Double(chunks.count))) ms/chunk (averages)")
+        for (index, chunk) in chunks.enumerated() {
+            lines.append(Self.line(for: chunk, index: index))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func line(for chunk: PocketSpeechEngine.ChunkStats, index: Int) -> String {
+        let perToken = chunk.textTokens > 0 ? chunk.prefillMs / Double(chunk.textTokens) : 0
+        let perFrame = chunk.frames > 0 ? chunk.generateMs / Double(chunk.frames) : 0
+        return "chunk \(index + 1): \(chunk.textTokens) tokens \(ms(perToken)) ms · \(chunk.frames) frames "
+            + "\(ms(perFrame)) ms · Mimi \(Int(chunk.mimiMs)) ms · \(seconds(chunk.audioSeconds)) s audio in "
+            + "\(seconds(chunk.totalMs / 1000)) s"
+    }
+
+    private static func seconds(_ value: Double) -> String { String(format: "%.2f", value) }
+    private static func ms(_ value: Double) -> String { String(format: "%.2f", value) }
+
+    // MARK: - Stored
+
+    private static let lastReportKey = "pocket_last_run_stats"
+    /// Posted on the main thread after a new report is stored.
+    static let didChange = Notification.Name("PocketSpeechStatsDidChange")
+
+    static var lastReport: String? {
+        UserDefaults.standard.string(forKey: lastReportKey)
+    }
+
+    func record() {
+        UserDefaults.standard.set(report, forKey: Self.lastReportKey)
+        Task { @MainActor in NotificationCenter.default.post(name: Self.didChange, object: nil) }
+    }
+}

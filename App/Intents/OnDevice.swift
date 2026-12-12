@@ -120,7 +120,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         synthesizer.delegate = self
     }
 
-    func speak(_ text: String) {
+    /// `offlineOnly` skips Gemini Cloud TTS (Settings → Test Offline Voice).
+    func speak(_ text: String, offlineOnly: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -130,12 +131,11 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         isSpeaking = true
         isSynthesizing = true
 
-        let speakStart = ContinuousClock.now
         synthTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let apiKey = KokoroVoiceStore.geminiApiKey
-                if KokoroVoiceStore.useCloudTts, !apiKey.isEmpty {
+                if !offlineOnly, KokoroVoiceStore.useCloudTts, !apiKey.isEmpty {
                     do {
                         let cloud = try await GeminiCloudTts.synthesize(
                             text: trimmed,
@@ -159,11 +159,12 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                         self.statusNote = nil
                     }
                     let cache = PocketEngineCache.shared
-                    if !(await cache.isLoaded) { self.statusNote = "Loading offline voice…" }
+                    let wasLoaded = await cache.isLoaded
+                    if !wasLoaded { self.statusNote = "Loading offline voice…" }
                     let engine = try await cache.acquire()
                     self.statusNote = nil
                     do {
-                        try await self.streamPocket(engine, text: trimmed, startedAt: speakStart)
+                        try await self.streamPocket(engine, text: trimmed, wasLoaded: wasLoaded)
                         await cache.done()
                     } catch {
                         await cache.done()
@@ -211,36 +212,42 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Speaks Pocket TTS chunk by chunk: each chunk is scheduled as soon as it's synthesized while the next one is made,
     /// so audio starts after the first chunk instead of the whole text. If a later chunk fails, what was already
-    /// scheduled still plays (no fallback that would start over).
-    private func streamPocket(_ engine: PocketSpeechEngine, text: String, startedAt: ContinuousClock.Instant) async throws {
-        let texts = engine.textChunks(for: text)
+    /// scheduled still plays (no fallback that would start over). Records `PocketSpeechStats` for Settings.
+    private func streamPocket(_ engine: PocketSpeechEngine, text: String, wasLoaded: Bool) async throws {
         let sampleRate = Double(engine.config.sampleRate)
+        var stats = PocketSpeechStats(
+            bundleVersion: engine.bundleVersion,
+            stepContract: engine.stepContract,
+            flowLoadSeconds: wasLoaded ? nil : engine.flowLoadSeconds,
+            mimiLoadSeconds: wasLoaded ? nil : engine.mimiLoadSeconds
+        )
+        let start = ContinuousClock.now
         var stream: PCMStream?
-        for chunk in texts {
-            if Task.isCancelled { return }
-            let pcm: [Float]
-            do {
-                pcm = try await Task.detached(priority: .userInitiated) {
+        do {
+            for chunk in engine.textChunks(for: text) {
+                if Task.isCancelled { return }
+                let result = try await Task.detached(priority: .userInitiated) {
                     try engine.synthesizeChunk(text: chunk)
                 }.value
-            } catch {
-                guard let stream else { throw error }
-                PocketSpeechEngine.log.error("chunk failed after audio started: \(error.localizedDescription, privacy: .public)")
-                stream.finish()
-                return
-            }
-            if Task.isCancelled { return }
-            guard !pcm.isEmpty else { continue }
-            if stream == nil {
-                stream = try startStream(sampleRate: sampleRate)
-                isSynthesizing = false
-                let ttfa = PocketSpeechEngine.seconds(startedAt.duration(to: .now))
+                if Task.isCancelled { return }
                 PocketSpeechEngine.log.notice(
-                    "time to first audio \(ttfa, format: .fixed(precision: 2), privacy: .public) s"
+                    "\(PocketSpeechStats.line(for: result.stats, index: stats.chunks.count), privacy: .public)"
                 )
+                stats.chunks.append(result.stats)
+                guard !result.pcm.isEmpty else { continue }
+                if stream == nil {
+                    stream = try startStream(sampleRate: sampleRate)
+                    isSynthesizing = false
+                    stats.firstAudioSeconds = PocketSpeechEngine.seconds(start.duration(to: .now))
+                }
+                stream?.schedule(result.pcm)
             }
-            stream?.schedule(pcm)
+        } catch {
+            guard stream != nil else { throw error }
+            PocketSpeechEngine.log.error("chunk failed after audio started: \(error.localizedDescription, privacy: .public)")
         }
+        stats.record()
+        PocketSpeechEngine.log.notice("\(stats.report, privacy: .public)")
         isSynthesizing = false
         if let stream {
             stream.finish()
