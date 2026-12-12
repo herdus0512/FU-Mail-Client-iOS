@@ -111,6 +111,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private var audioEngine: AVAudioEngine?
     @ObservationIgnored private var playerNode: AVAudioPlayerNode?
+    @ObservationIgnored private var pcmStream: PCMStream?
     @ObservationIgnored private var synthTask: Task<Void, Never>?
     @ObservationIgnored private var cachedKokoroEngine: KokoroSpeechEngine?
 
@@ -129,6 +130,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         isSpeaking = true
         isSynthesizing = true
 
+        let speakStart = ContinuousClock.now
         synthTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -160,23 +162,13 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                     if !(await cache.isLoaded) { self.statusNote = "Loading offline voice…" }
                     let engine = try await cache.acquire()
                     self.statusNote = nil
-                    let chunks: [[Float]]
                     do {
-                        chunks = try await Task.detached(priority: .userInitiated) {
-                            try engine.synthesizeChunks(for: trimmed)
-                        }.value
+                        try await self.streamPocket(engine, text: trimmed, startedAt: speakStart)
                         await cache.done()
                     } catch {
                         await cache.done()
                         throw error
                     }
-                    self.isSynthesizing = false
-                    if Task.isCancelled { return }
-                    if chunks.isEmpty {
-                        self.isSpeaking = false
-                        return
-                    }
-                    try self.playPCMChunks(chunks, sampleRate: Double(engine.config.sampleRate))
                     return
                 } catch {
                     if Task.isCancelled { return }
@@ -211,9 +203,71 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         audioEngine?.stop()
         audioEngine = nil
         playerNode = nil
+        pcmStream = nil
         synthesizer.stopSpeaking(at: .immediate)
         isSynthesizing = false
         isSpeaking = false
+    }
+
+    /// Speaks Pocket TTS chunk by chunk: each chunk is scheduled as soon as it's synthesized while the next one is made,
+    /// so audio starts after the first chunk instead of the whole text. If a later chunk fails, what was already
+    /// scheduled still plays (no fallback that would start over).
+    private func streamPocket(_ engine: PocketSpeechEngine, text: String, startedAt: ContinuousClock.Instant) async throws {
+        let texts = engine.textChunks(for: text)
+        let sampleRate = Double(engine.config.sampleRate)
+        var stream: PCMStream?
+        for chunk in texts {
+            if Task.isCancelled { return }
+            let pcm: [Float]
+            do {
+                pcm = try await Task.detached(priority: .userInitiated) {
+                    try engine.synthesizeChunk(text: chunk)
+                }.value
+            } catch {
+                guard let stream else { throw error }
+                PocketSpeechEngine.log.error("chunk failed after audio started: \(error.localizedDescription, privacy: .public)")
+                stream.finish()
+                return
+            }
+            if Task.isCancelled { return }
+            guard !pcm.isEmpty else { continue }
+            if stream == nil {
+                stream = try startStream(sampleRate: sampleRate)
+                isSynthesizing = false
+                let ttfa = PocketSpeechEngine.seconds(startedAt.duration(to: .now))
+                PocketSpeechEngine.log.notice(
+                    "time to first audio \(ttfa, format: .fixed(precision: 2), privacy: .public) s"
+                )
+            }
+            stream?.schedule(pcm)
+        }
+        isSynthesizing = false
+        if let stream {
+            stream.finish()
+        } else {
+            isSpeaking = false
+        }
+    }
+
+    /// Starts an audio engine for buffers scheduled as they arrive; `isSpeaking` turns off after the last one plays.
+    private func startStream(sampleRate: Double) throws -> PCMStream? {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else { return nil }
+        let engine = AVAudioEngine()
+        let node = AVAudioPlayerNode()
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        try engine.start()
+        audioEngine = engine
+        playerNode = node
+        node.play()
+        let stream = PCMStream(node: node, format: format) { [weak self, weak node] in
+            // Only if this stream is still the current one (not stopped or replaced by a new Speak).
+            guard let self, let node, self.playerNode === node else { return }
+            self.isSpeaking = false
+            self.pcmStream = nil
+        }
+        pcmStream = stream
+        return stream
     }
 
     private func loadOrReuseKokoro() async throws -> KokoroSpeechEngine {
@@ -304,5 +358,50 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in self.isSpeaking = false }
+    }
+}
+
+/// Buffers scheduled on one player node as they're synthesized; calls `onEnd` once `finish()` was called and every
+/// scheduled buffer has played.
+@MainActor
+private final class PCMStream {
+    private let node: AVAudioPlayerNode
+    private let format: AVAudioFormat
+    private let onEnd: @MainActor () -> Void
+    private var pending = 0
+    private var finished = false
+
+    init(node: AVAudioPlayerNode, format: AVAudioFormat, onEnd: @escaping @MainActor () -> Void) {
+        self.node = node
+        self.format = format
+        self.onEnd = onEnd
+    }
+
+    func schedule(_ samples: [Float]) {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else {
+            return
+        }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        if let channel = buffer.floatChannelData?[0] {
+            samples.withUnsafeBufferPointer { ptr in
+                if let base = ptr.baseAddress {
+                    channel.update(from: base, count: samples.count)
+                }
+            }
+        }
+        pending += 1
+        node.scheduleBuffer(buffer) { [weak self] in
+            Task { @MainActor [weak self] in self?.played() }
+        }
+    }
+
+    func finish() {
+        finished = true
+        if pending == 0 { onEnd() }
+    }
+
+    private func played() {
+        pending -= 1
+        if finished, pending == 0 { onEnd() }
     }
 }

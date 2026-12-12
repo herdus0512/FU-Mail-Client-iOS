@@ -1,11 +1,17 @@
 import Foundation
+import FUMailKit
 
 /// Manages the shared on-device Kyutai Pocket TTS (`en-AU`) CoreML voice bundle inside
 /// `group.com.h3rdus.fuapp/Pocket/` so FU Memo and FU Mail share one downloaded copy on device.
 enum PocketVoiceStore {
-    static let bundleURL = URL(string: "https://tts.cooltym.net/pocket-ios.zip")!
-    static let approximateDownloadSize = "~155 MB"
-    static let expectedBytes: Int64 = 162_529_280
+    /// The bundle version this build expects (v2.0.0: `stepContract` 2). An installed bundle with a lower
+    /// `manifest.json` version shows "Update available" in Settings; older bundles still play. Update it,
+    /// `expectedBytes` and `approximateDownloadSize` with each new bundle.
+    static let bundleVersion = "2.0.0"
+    /// `?v=` keeps the CDN from serving an older zip after a new bundle is uploaded.
+    static let bundleURL = URL(string: "https://tts.cooltym.net/pocket-ios.zip?v=\(bundleVersion)")!
+    static let approximateDownloadSize = "~152 MB"
+    static let expectedBytes: Int64 = 158_821_487
 
     private static let installer = AppGroupBundleInstaller(
         folderName: "Pocket",
@@ -46,24 +52,47 @@ enum PocketVoiceStore {
         }
     }
 
-    static var installedManifestSummary: String? {
-        guard let url = pocketDirectory?.appendingPathComponent("manifest.json"),
+    /// The installed bundle's `manifest.json` version, e.g. "2.0.0".
+    static var installedVersionNumber: String? {
+        guard isInstalled,
+              let url = pocketDirectory?.appendingPathComponent("manifest.json"),
               let data = try? Data(contentsOf: url),
               let info = try? JSONDecoder().decode(ManifestInfo.self, from: data),
               let version = info.version, !version.isEmpty
         else { return nil }
-        return "v\(version)"
+        return version
+    }
+
+    static var installedManifestSummary: String? {
+        installedVersionNumber.map { "v\($0)" }
+    }
+
+    /// Whether the installed bundle is older than `bundleVersion` (or has no version). False when FU Memo has
+    /// already installed the new one in the shared folder, so it isn't downloaded twice.
+    static var isUpdateAvailable: Bool {
+        guard isInstalled else { return false }
+        guard let installed = installedVersionNumber else { return true }
+        return BundleVersion.compare(installed, bundleVersion) == .orderedAscending
     }
 
     static func ensureInstalled(progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
         try await installer.install(force: false, progress: progress)
     }
 
+    /// Re-downloads the bundle (also the update). Before the files are replaced, the loaded voice is released and any
+    /// chunk still being spoken finishes; new Speaks wait for the swap to end.
     static func refresh(progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
-        try await installer.install(
-            force: true,
-            beforeSwap: { await PocketEngineCache.shared.release() },
-            progress: progress
-        )
+        do {
+            let url = try await installer.install(
+                force: true,
+                beforeSwap: { await PocketEngineCache.shared.beginReplacement() },
+                progress: progress
+            )
+            await PocketEngineCache.shared.endReplacement()
+            return url
+        } catch {
+            await PocketEngineCache.shared.endReplacement()
+            throw error
+        }
     }
 }

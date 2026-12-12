@@ -1,9 +1,14 @@
 import CoreML
 import Foundation
 import FUMailKit
+import os
 
-/// On-device Kyutai Pocket TTS (`en-AU`) CoreML speech engine.
-/// Uses `PocketFlowLMStep.mlmodelc` on `.cpuAndNeuralEngine` and `PocketMimiDecoder.mlmodelc` on `.cpuOnly`.
+/// On-device Kyutai Pocket TTS (`en-AU`) CoreML speech engine. Supports both step contracts while FU Memo and FU Mail
+/// share one App Group download (FU-TTS-iOS README, "App contract"):
+/// - `stepContract` 2 (bundle v2.0.0+): the KV cache is Core ML state, `pos` is int32; both models run on
+///   `.cpuAndNeuralEngine` (Mimi is FP16).
+/// - `stepContract` nil/1 (older bundles): `kv_cache` in, `new_k`/`new_v` out, float `pos`, `attn_mask`; Mimi on
+///   `.cpuOnly` (that FP32 Mimi buzzes in FP16 on the Neural Engine).
 final class PocketSpeechEngine: @unchecked Sendable {
     struct Config: Decodable, Sendable {
         let sampleRate: Int
@@ -18,9 +23,16 @@ final class PocketSpeechEngine: @unchecked Sendable {
         let mimiChunkFrames: Int
         let temp: Double
         let eosThreshold: Double
+        let stepContract: Int?
+
+        var usesStateCache: Bool { (stepContract ?? 1) >= 2 }
     }
 
+    static let log = Logger(subsystem: "com.h3rdus.fumail", category: "PocketTTS")
+
     let config: Config
+    /// The bundle's `manifest.json` version when loaded, to notice FU Memo installing another one.
+    let bundleVersion: String?
     private let flowLM: MLModel
     private let mimiDecoder: MLModel
     private let tokenizer: PocketTokenizer
@@ -29,6 +41,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
 
     private init(
         config: Config,
+        bundleVersion: String?,
         flowLM: MLModel,
         mimiDecoder: MLModel,
         tokenizer: PocketTokenizer,
@@ -36,6 +49,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
         bosEmb: [Float]
     ) {
         self.config = config
+        self.bundleVersion = bundleVersion
         self.flowLM = flowLM
         self.mimiDecoder = mimiDecoder
         self.tokenizer = tokenizer
@@ -47,6 +61,19 @@ final class PocketSpeechEngine: @unchecked Sendable {
         PocketVoiceStore.isInstalled
     }
 
+    private static func loadConfig(from dir: URL) throws -> Config {
+        let data = try Data(contentsOf: dir.appendingPathComponent("pocket_config.json"))
+        return try JSONDecoder().decode(Config.self, from: data)
+    }
+
+    private static func modelConfigurations(for config: Config?) -> (flow: MLModelConfiguration, mimi: MLModelConfiguration) {
+        let flow = MLModelConfiguration()
+        flow.computeUnits = .cpuAndNeuralEngine
+        let mimi = MLModelConfiguration()
+        mimi.computeUnits = config?.usesStateCache == true ? .cpuAndNeuralEngine : .cpuOnly
+        return (flow, mimi)
+    }
+
     static func load() throws -> PocketSpeechEngine {
         guard let dir = PocketVoiceStore.pocketDirectory, PocketVoiceStore.isInstalled else {
             throw NSError(domain: "PocketSpeechEngine", code: 1, userInfo: [
@@ -54,8 +81,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
             ])
         }
 
-        let configData = try Data(contentsOf: dir.appendingPathComponent("pocket_config.json"))
-        let cfg = try JSONDecoder().decode(Config.self, from: configData)
+        let cfg = try loadConfig(from: dir)
 
         let tokData = try Data(contentsOf: dir.appendingPathComponent("pocket_tokenizer.json"))
         let tokenizer = try PocketTokenizer(data: tokData)
@@ -63,18 +89,26 @@ final class PocketSpeechEngine: @unchecked Sendable {
         let promptKV = try loadFloatArray(from: dir.appendingPathComponent("pocket_au_prompt_kv.bin"))
         let bosEmb = try loadFloatArray(from: dir.appendingPathComponent("pocket_bos_emb.bin"))
 
-        let flowConfig = MLModelConfiguration()
-        flowConfig.computeUnits = .cpuAndNeuralEngine
-        let mimiConfig = MLModelConfiguration()
-        mimiConfig.computeUnits = .cpuOnly
-
+        let configs = modelConfigurations(for: cfg)
         let flowURL = dir.appendingPathComponent("PocketFlowLMStep.mlmodelc")
         let mimiURL = dir.appendingPathComponent("PocketMimiDecoder.mlmodelc")
-        let flowLM = try MLModel(contentsOf: flowURL, configuration: flowConfig)
-        let mimiDecoder = try MLModel(contentsOf: mimiURL, configuration: mimiConfig)
+        let clock = ContinuousClock()
+        let flowStart = clock.now
+        let flowLM = try MLModel(contentsOf: flowURL, configuration: configs.flow)
+        let mimiStart = clock.now
+        let mimiDecoder = try MLModel(contentsOf: mimiURL, configuration: configs.mimi)
+        let end = clock.now
+
+        let version = PocketVoiceStore.installedVersionNumber
+        log.notice("""
+            load v\(version ?? "?", privacy: .public) stepContract \(cfg.stepContract ?? 1, privacy: .public): \
+            FlowLM \(ms(flowStart.duration(to: mimiStart)), privacy: .public) ms, \
+            Mimi \(ms(mimiStart.duration(to: end)), privacy: .public) ms
+            """)
 
         return PocketSpeechEngine(
             config: cfg,
+            bundleVersion: version,
             flowLM: flowLM,
             mimiDecoder: mimiDecoder,
             tokenizer: tokenizer,
@@ -83,41 +117,142 @@ final class PocketSpeechEngine: @unchecked Sendable {
         )
     }
 
-    func synthesizeChunks(for text: String) throws -> [[Float]] {
+    /// The text split into the chunks `synthesizeChunk(text:)` takes, so each can play as soon as it's ready.
+    func textChunks(for text: String) -> [String] {
         let normalized = PocketTextNormalizer.normalize(text, phonetics: PocketVoiceStore.customPhonetics)
-        let chunks = PocketTokenizer.chunkText(normalized).map(PocketTextNormalizer.cleanChunk).filter { !$0.isEmpty }
-        var results: [[Float]] = []
-        results.reserveCapacity(chunks.count)
-        for chunk in chunks {
-            if Task.isCancelled { break }
-            let pcm = try synthesizeChunk(text: chunk)
-            if !pcm.isEmpty {
-                results.append(pcm)
-            }
-        }
-        return results
+        return PocketTokenizer.chunkText(normalized).map(PocketTextNormalizer.cleanChunk).filter { !$0.isEmpty }
     }
 
+    /// One text chunk to 24 kHz PCM. Logs the chunk's timings (Console: subsystem com.h3rdus.fumail, PocketTTS).
     func synthesizeChunk(text: String) throws -> [Float] {
         let tokenIDs = tokenizer.encode(text)
         guard !tokenIDs.isEmpty else { return [] }
 
-        let maxSeq = config.maxSeqLen
+        let clock = ContinuousClock()
+        let start = clock.now
+        let step = config.usesStateCache ? try makeStatefulStep() : try makeLegacyStep()
+        let generated = try generateLatents(tokenIDs: tokenIDs, step: step)
+        let mimiStart = clock.now
+        let pcm = try decodeMimi(generated.latents)
+        let end = clock.now
+
+        let frames = generated.latents.count / config.ldim
+        let compute = start.duration(to: end)
+        let audioSeconds = Double(pcm.count) / Double(config.sampleRate)
+        let textMs = generated.textTokens > 0 ? Self.ms(generated.prefill) / Double(generated.textTokens) : 0
+        let frameMs = frames > 0 ? Self.ms(generated.frames) / Double(frames) : 0
+        Self.log.notice("""
+            chunk \(generated.textTokens, privacy: .public) tokens, \(frames, privacy: .public) frames: \
+            \(textMs, format: .fixed(precision: 2), privacy: .public) ms/text token, \
+            \(frameMs, format: .fixed(precision: 2), privacy: .public) ms/audio frame, \
+            Mimi \(Self.ms(mimiStart.duration(to: end)), format: .fixed(precision: 1), privacy: .public) ms, \
+            \(audioSeconds, format: .fixed(precision: 2), privacy: .public) s audio / \
+            \(Self.seconds(compute), format: .fixed(precision: 2), privacy: .public) s compute = \
+            \(audioSeconds / max(Self.seconds(compute), 0.000_001), format: .fixed(precision: 1), privacy: .public)x
+            """)
+        return pcm
+    }
+
+    // MARK: - FlowLM steps
+
+    /// One chunk's FlowLM inputs and how to run a call at a cache position.
+    private struct Step {
+        let latent: UnsafeMutablePointer<Float>
+        let textID: UnsafeMutablePointer<Int32>
+        let useText: UnsafeMutablePointer<Float>
+        let noise: UnsafeMutablePointer<Float>
+        /// Sets `pos` (and, for the old contract, the mask), runs the model and keeps the new KV.
+        let run: (Int) throws -> MLFeatureProvider
+        /// Keeps the input arrays alive for the pointers above.
+        let arrays: [MLMultiArray]
+    }
+
+    private func makeInputs() throws -> (latent: MLMultiArray, textID: MLMultiArray, useText: MLMultiArray, noise: MLMultiArray) {
+        let ldim = NSNumber(value: config.ldim)
+        return (
+            try MLMultiArray(shape: [1, 1, ldim], dataType: .float32),
+            try MLMultiArray(shape: [1, 1], dataType: .int32),
+            try MLMultiArray(shape: [1], dataType: .float32),
+            try MLMultiArray(shape: [1, ldim], dataType: .float32)
+        )
+    }
+
+    private func step(
+        inputs: (latent: MLMultiArray, textID: MLMultiArray, useText: MLMultiArray, noise: MLMultiArray),
+        extra: [MLMultiArray],
+        run: @escaping (Int) throws -> MLFeatureProvider
+    ) -> Step {
+        Step(
+            latent: inputs.latent.dataPointer.bindMemory(to: Float.self, capacity: config.ldim),
+            textID: inputs.textID.dataPointer.bindMemory(to: Int32.self, capacity: 1),
+            useText: inputs.useText.dataPointer.bindMemory(to: Float.self, capacity: 1),
+            noise: inputs.noise.dataPointer.bindMemory(to: Float.self, capacity: config.ldim),
+            run: run,
+            arrays: [inputs.latent, inputs.textID, inputs.useText, inputs.noise] + extra
+        )
+    }
+
+    /// `stepContract` 2: a fresh Core ML state per chunk holding the voice prompt's KV; int32 `pos`.
+    private func makeStatefulStep() throws -> Step {
         let promptLen = config.promptLen
-        let ldim = config.ldim
-        let layers = config.numLayers
         let heads = config.numHeads
         let headDim = config.headDim
         let headElems = heads * headDim
 
-        // 1. Initialize KV cache [layers, 2, maxSeq, heads, headDim] with pre-computed AU prompt KV at 0..<promptLen.
+        let state = flowLM.makeState()
+        for l in 0..<config.numLayers {
+            for (kv, kind) in ["k", "v"].enumerated() {
+                state.withMultiArray(for: "\(kind)_cache_\(l)") { arr in
+                    let p = arr.dataPointer.bindMemory(to: Float16.self, capacity: arr.count)
+                    p.initialize(repeating: 0, count: arr.count)
+                    let sh = arr.strides[1].intValue
+                    let st = arr.strides[2].intValue
+                    let sd = arr.strides[3].intValue
+                    let src = (l * 2 + kv) * promptLen * headElems
+                    for t in 0..<promptLen {
+                        for h in 0..<heads {
+                            let from = src + t * headElems + h * headDim
+                            let to = h * sh + t * st
+                            for d in 0..<headDim {
+                                p[to + d * sd] = Float16(promptKV[from + d])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let inputs = try makeInputs()
+        let posArr = try MLMultiArray(shape: [1], dataType: .int32)
+        let posPtr = posArr.dataPointer.bindMemory(to: Int32.self, capacity: 1)
+        let provider = try MLDictionaryFeatureProvider(dictionary: [
+            "latent": MLFeatureValue(multiArray: inputs.latent),
+            "text_id": MLFeatureValue(multiArray: inputs.textID),
+            "use_text": MLFeatureValue(multiArray: inputs.useText),
+            "noise": MLFeatureValue(multiArray: inputs.noise),
+            "pos": MLFeatureValue(multiArray: posArr),
+        ])
+        let model = flowLM
+        return step(inputs: inputs, extra: [posArr]) { pos in
+            posPtr[0] = Int32(pos)
+            return try model.prediction(from: provider, using: state)
+        }
+    }
+
+    /// `stepContract` nil/1: the whole KV cache in, `new_k`/`new_v` copied back after each call; float `pos` and mask.
+    private func makeLegacyStep() throws -> Step {
+        let maxSeq = config.maxSeqLen
+        let promptLen = config.promptLen
+        let layers = config.numLayers
+        let headElems = config.numHeads * config.headDim
+
+        // KV cache [layers, 2, maxSeq, heads, headDim] with the pre-computed AU prompt KV at 0..<promptLen.
         let kvCache = try MLMultiArray(
-            shape: [layers, 2, maxSeq, heads, headDim].map(NSNumber.init),
+            shape: [layers, 2, maxSeq, config.numHeads, config.headDim].map(NSNumber.init),
             dataType: .float32
         )
         let kvPtr = kvCache.dataPointer.bindMemory(to: Float.self, capacity: kvCache.count)
         kvPtr.initialize(repeating: 0, count: kvCache.count)
-
         let s0 = kvCache.strides[0].intValue
         let s1 = kvCache.strides[1].intValue
         let s2 = kvCache.strides[2].intValue
@@ -133,80 +268,80 @@ final class PocketSpeechEngine: @unchecked Sendable {
             }
         }
 
-        var pos = promptLen
-
-        let latentArr = try MLMultiArray(shape: [1, 1, NSNumber(value: ldim)], dataType: .float32)
-        let latentPtr = latentArr.dataPointer.bindMemory(to: Float.self, capacity: ldim)
-        let textIDArr = try MLMultiArray(shape: [1, 1], dataType: .int32)
-        let textIDPtr = textIDArr.dataPointer.bindMemory(to: Int32.self, capacity: 1)
-        let useTextArr = try MLMultiArray(shape: [1], dataType: .float32)
-        let useTextPtr = useTextArr.dataPointer.bindMemory(to: Float.self, capacity: 1)
-        let noiseArr = try MLMultiArray(shape: [1, NSNumber(value: ldim)], dataType: .float32)
-        let noisePtr = noiseArr.dataPointer.bindMemory(to: Float.self, capacity: ldim)
+        let inputs = try makeInputs()
         let posArr = try MLMultiArray(shape: [1], dataType: .float32)
         let posPtr = posArr.dataPointer.bindMemory(to: Float.self, capacity: 1)
         let maskLen = maxSeq + 1
         let maskArr = try MLMultiArray(shape: [1, 1, 1, NSNumber(value: maskLen)], dataType: .float32)
         let maskPtr = maskArr.dataPointer.bindMemory(to: Float.self, capacity: maskLen)
-
-        func updateMask(for currentPos: Int) {
-            for i in 0..<maxSeq {
-                maskPtr[i] = i < currentPos ? 0.0 : -1e9
-            }
-            maskPtr[maxSeq] = 0.0
-        }
-
-        func copyNewKV(from out: MLFeatureProvider, at currentPos: Int) {
-            guard currentPos < maxSeq,
-                  let newK = out.featureValue(for: "new_k")?.multiArrayValue,
-                  let newV = out.featureValue(for: "new_v")?.multiArrayValue
-            else { return }
-            let kPtr = newK.dataPointer.bindMemory(to: Float.self, capacity: newK.count)
-            let vPtr = newV.dataPointer.bindMemory(to: Float.self, capacity: newV.count)
-            let ks0 = newK.strides[0].intValue
-            let vs0 = newV.strides[0].intValue
-            for l in 0..<layers {
-                let kDst = l * s0 + currentPos * s2
-                let vDst = l * s0 + s1 + currentPos * s2
-                let kSrc = l * ks0
-                let vSrc = l * vs0
-                for h in 0..<headElems {
-                    kvPtr[kDst + h] = kPtr[kSrc + h]
-                    kvPtr[vDst + h] = vPtr[vSrc + h]
-                }
-            }
-        }
-
         let provider = try MLDictionaryFeatureProvider(dictionary: [
-            "latent": MLFeatureValue(multiArray: latentArr),
-            "text_id": MLFeatureValue(multiArray: textIDArr),
-            "use_text": MLFeatureValue(multiArray: useTextArr),
-            "noise": MLFeatureValue(multiArray: noiseArr),
+            "latent": MLFeatureValue(multiArray: inputs.latent),
+            "text_id": MLFeatureValue(multiArray: inputs.textID),
+            "use_text": MLFeatureValue(multiArray: inputs.useText),
+            "noise": MLFeatureValue(multiArray: inputs.noise),
             "pos": MLFeatureValue(multiArray: posArr),
             "attn_mask": MLFeatureValue(multiArray: maskArr),
             "kv_cache": MLFeatureValue(multiArray: kvCache),
         ])
+        let model = flowLM
+        return step(inputs: inputs, extra: [kvCache, posArr, maskArr]) { pos in
+            posPtr[0] = Float(pos)
+            for i in 0..<maxSeq {
+                maskPtr[i] = i < pos ? 0.0 : -1e9
+            }
+            maskPtr[maxSeq] = 0.0
+            let out = try model.prediction(from: provider)
+            if pos < maxSeq,
+               let newK = out.featureValue(for: "new_k")?.multiArrayValue,
+               let newV = out.featureValue(for: "new_v")?.multiArrayValue {
+                let kPtr = newK.dataPointer.bindMemory(to: Float.self, capacity: newK.count)
+                let vPtr = newV.dataPointer.bindMemory(to: Float.self, capacity: newV.count)
+                let ks0 = newK.strides[0].intValue
+                let vs0 = newV.strides[0].intValue
+                for l in 0..<layers {
+                    let kDst = l * s0 + pos * s2
+                    let vDst = l * s0 + s1 + pos * s2
+                    for h in 0..<headElems {
+                        kvPtr[kDst + h] = kPtr[l * ks0 + h]
+                        kvPtr[vDst + h] = vPtr[l * vs0 + h]
+                    }
+                }
+            }
+            return out
+        }
+    }
 
-        // 2. Text prefill
-        latentPtr.initialize(repeating: 0, count: ldim)
-        useTextPtr[0] = 1.0
-        noisePtr.initialize(repeating: 0, count: ldim)
+    /// Text prefill, then audio frames until end of speech (+2 frames) or `mimiChunkFrames`; stops before
+    /// `pos == maxSeqLen`.
+    private func generateLatents(
+        tokenIDs: [Int32],
+        step: Step
+    ) throws -> (latents: [Float], textTokens: Int, prefill: Duration, frames: Duration) {
+        let ldim = config.ldim
+        let maxSeq = config.maxSeqLen
+        var pos = config.promptLen
+        let clock = ContinuousClock()
+        let start = clock.now
 
+        // Text prefill
+        step.latent.initialize(repeating: 0, count: ldim)
+        step.useText[0] = 1.0
+        step.noise.initialize(repeating: 0, count: ldim)
+        var textTokens = 0
         for tid in tokenIDs {
             if Task.isCancelled || pos >= maxSeq { break }
-            textIDPtr[0] = tid
-            posPtr[0] = Float(pos)
-            updateMask(for: pos)
-            let out = try flowLM.prediction(from: provider)
-            copyNewKV(from: out, at: pos)
+            step.textID[0] = tid
+            _ = try step.run(pos)
             pos += 1
+            textTokens += 1
         }
+        let framesStart = clock.now
 
-        // 3. Latent generation
-        useTextPtr[0] = 0.0
-        textIDPtr[0] = 0
+        // Latent generation
+        step.useText[0] = 0.0
+        step.textID[0] = 0
         for i in 0..<ldim {
-            latentPtr[i] = i < bosEmb.count ? bosEmb[i] : 0
+            step.latent[i] = i < bosEmb.count ? bosEmb[i] : 0
         }
 
         let std = Float(sqrt(max(0.0, config.temp)))
@@ -214,14 +349,10 @@ final class PocketSpeechEngine: @unchecked Sendable {
         generatedLatents.reserveCapacity(config.mimiChunkFrames * ldim)
         var eosStep: Int?
 
-        for step in 0..<config.mimiChunkFrames {
+        for frame in 0..<config.mimiChunkFrames {
             if Task.isCancelled || pos >= maxSeq { break }
-            fillGaussianNoise(noisePtr, count: ldim, std: std)
-            posPtr[0] = Float(pos)
-            updateMask(for: pos)
-
-            let out = try flowLM.prediction(from: provider)
-            copyNewKV(from: out, at: pos)
+            fillGaussianNoise(step.noise, count: ldim, std: std)
+            let out = try step.run(pos)
             pos += 1
 
             guard let nextLatent = out.featureValue(for: "next_latent")?.multiArrayValue else { break }
@@ -229,25 +360,32 @@ final class PocketSpeechEngine: @unchecked Sendable {
             for i in 0..<ldim {
                 let v = nextPtr[i]
                 generatedLatents.append(v)
-                latentPtr[i] = v
+                step.latent[i] = v
             }
 
-            if eosStep == nil, step >= 5,
+            if eosStep == nil, frame >= 5,
                let eosVal = out.featureValue(for: "eos_logit")?.multiArrayValue {
                 let eosLogit = eosVal.dataPointer.bindMemory(to: Float.self, capacity: 1)[0]
                 if Double(eosLogit) > config.eosThreshold {
-                    eosStep = step
+                    eosStep = frame
                 }
             }
-            if let eosStep, step >= eosStep + 2 {
+            if let eosStep, frame >= eosStep + 2 {
                 break
             }
         }
+        withExtendedLifetime(step.arrays) {}
+        return (generatedLatents, textTokens, start.duration(to: framesStart), framesStart.duration(to: clock.now))
+    }
 
+    // MARK: - Mimi
+
+    /// Mimi decode `[1, mimiChunkFrames, ldim]` -> `[1, 1, 245760]`, cut to the generated frames, with a 5 ms fade-in.
+    private func decodeMimi(_ generatedLatents: [Float]) throws -> [Float] {
+        let ldim = config.ldim
         let nFrames = generatedLatents.count / ldim
         guard nFrames > 0 else { return [] }
 
-        // 4. Mimi decode [1, mimiChunkFrames, ldim] -> [1, 1, 245760]
         let mimiIn = try MLMultiArray(
             shape: [1, NSNumber(value: config.mimiChunkFrames), NSNumber(value: ldim)],
             dataType: .float32
@@ -285,6 +423,13 @@ final class PocketSpeechEngine: @unchecked Sendable {
         return pcm
     }
 
+    static func seconds(_ duration: Duration) -> Double {
+        let (s, atto) = duration.components
+        return Double(s) + Double(atto) / 1e18
+    }
+
+    static func ms(_ duration: Duration) -> Double { seconds(duration) * 1000 }
+
     static func computePlanSummary() async -> String {
         guard let dir = PocketVoiceStore.pocketDirectory, PocketVoiceStore.isInstalled else {
             return "Pocket TTS not downloaded (downloads on first offline Speak)"
@@ -293,10 +438,9 @@ final class PocketSpeechEngine: @unchecked Sendable {
             return "Compute plan requires iOS 17.4+"
         }
         do {
-            let flowConfig = MLModelConfiguration()
-            flowConfig.computeUnits = .cpuAndNeuralEngine
-            let mimiConfig = MLModelConfiguration()
-            mimiConfig.computeUnits = .cpuOnly
+            let configs = modelConfigurations(for: try? loadConfig(from: dir))
+            let flowConfig = configs.flow
+            let mimiConfig = configs.mimi
 
             let flowSummary = try await summarizeComputePlan(
                 for: dir.appendingPathComponent("PocketFlowLMStep.mlmodelc"),
@@ -309,7 +453,10 @@ final class PocketSpeechEngine: @unchecked Sendable {
                 configuration: mimiConfig
             )
             let prefix = PocketVoiceStore.installedManifestSummary.map { "\($0) • " } ?? ""
-            return "\(prefix)\(flowSummary) • \(mimiSummary)"
+            let update = PocketVoiceStore.isUpdateAvailable
+                ? " • Update available (v\(PocketVoiceStore.bundleVersion))"
+                : ""
+            return "\(prefix)\(flowSummary) • \(mimiSummary)\(update)"
         } catch {
             return "Compute plan unavailable: \(error.localizedDescription)"
         }

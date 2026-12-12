@@ -27,6 +27,8 @@ struct SettingsView: View {
     @State private var confirmDeleteGemma = false
     /// A download or update asked for on cellular (or another metered network): `force`, waiting for confirmation.
     @State private var cellularDownloadForce: Bool?
+    /// A voice bundle refresh or update asked for on cellular (or another metered network), waiting for confirmation.
+    @State private var confirmCellularVoiceRefresh = false
     private var gemma = GemmaModelController.shared
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -168,21 +170,18 @@ struct SettingsView: View {
                             KokoroVoiceStore.geminiApiKey = newValue
                         }
                     Button {
-                        isRefreshingVoice = true
-                        voiceStatus = nil
                         Task {
-                            do {
-                                _ = try await PocketVoiceStore.refresh()
-                                voiceStatus = "Pocket TTS (en-AU) voice bundle updated."
-                                pocketComputeStatus = await PocketSpeechEngine.computePlanSummary()
-                            } catch {
-                                voiceStatus = "Update failed: \(error.localizedDescription)"
+                            if await GemmaModelStore.isOnExpensiveNetwork() {
+                                confirmCellularVoiceRefresh = true
+                            } else {
+                                refreshVoice()
                             }
-                            isRefreshingVoice = false
                         }
                     } label: {
                         HStack {
-                            Text("Refresh Voice Bundle")
+                            Text(PocketVoiceStore.isUpdateAvailable
+                                 ? "Update Voice to v\(PocketVoiceStore.bundleVersion) (\(PocketVoiceStore.approximateDownloadSize))"
+                                 : "Refresh Voice Bundle")
                             Spacer()
                             if isRefreshingVoice {
                                 ProgressView().controlSize(.small)
@@ -253,6 +252,15 @@ struct SettingsView: View {
                 }
             } message: {
                 Text("This network looks like cellular or a hotspot. The offline model is large; Wi-Fi is better.")
+            }
+            .confirmationDialog(
+                "Download \(PocketVoiceStore.approximateDownloadSize) on cellular?",
+                isPresented: $confirmCellularVoiceRefresh,
+                titleVisibility: .visible
+            ) {
+                Button("Download Now") { refreshVoice() }
+            } message: {
+                Text("This network looks like cellular or a hotspot. Wi-Fi is better for the voice bundle.")
             }
             .confirmationDialog("Forget the token?", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("Forget token", role: .destructive) {
@@ -434,6 +442,22 @@ extension SettingsView {
                  + "app.")
         }
         .onAppear { gemma.refresh() }
+    }
+
+    /// Re-downloads the Pocket TTS voice bundle (the update, when one is offered).
+    private func refreshVoice() {
+        isRefreshingVoice = true
+        voiceStatus = nil
+        Task {
+            do {
+                _ = try await PocketVoiceStore.refresh()
+                voiceStatus = "Pocket TTS (en-AU) voice bundle updated."
+                pocketComputeStatus = await PocketSpeechEngine.computePlanSummary()
+            } catch {
+                voiceStatus = "Update failed: \(error.localizedDescription)"
+            }
+            isRefreshingVoice = false
+        }
     }
 
     /// Downloads right away on Wi-Fi; on cellular or a hotspot, asks first.
