@@ -11,7 +11,7 @@ and this shows the same conversations and cards. For personal use: installed thr
 - **iOS 27 and later**, iPhone and iPad. SwiftUI, SF Mono for the chat and cards (the standard iOS
   font where you type: the message bar and search), no third-party code.
 
-> **Status: 6.4.11, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
+> **Status: 6.4.12, for FU Mail 6.1.1 on the Mac. Connects over Tailscale only.** Connecting, the
 > conversations, the chat, every card with its buttons (mail,
 > drafts, events, notes, CRM, tasks) and the draft editor, side by side on the iPad in landscape. See
 > [docs/PLAN.md](docs/PLAN.md) and [Versions](#versions).
@@ -261,6 +261,7 @@ one counts this app's own fixes.
 
 | Version | Date | What changed |
 | ------- | ---- | ------------ |
+| 6.4.12 | 2026-12-14 | **Increased memory limit:** the app asks iOS for its increased memory limit (`com.apple.developer.kernel.increased-memory-limit`), so the offline LFM3 1.7B model can load without iOS closing the app (about 2× the model's 1.65 GB while both functions are loaded). |
 | 6.4.11 | 2026-12-14 | **Offline LFM3 1.7B:** the offline summary model moves to LFM3 1.7B (bundle v3.0.0, ~1.4 GB, thinking turned off by the manifest's `promptSuffix`), shared with FU Memo. An installed LFM2.5 bundle still works and shows **Update to v3.0.0** in Settings → **Offline Summary**; one update covers both apps. New **Test Offline Model** summarises a sample day and shows the run's timings (load, first word, tokens/s, total) and the last warm-up's. Voice: the Pocket `prefill` function is used only while a whole call fits, and its compute plan shows in Settings. |
 | 6.4.10 | 2026-12-12 | **Pocket TTS voice v2.1.0:** the text of each chunk goes through the step model's new `prefill` function 32 tokens at a time, and the first chunk's first 16 frames are decoded and played early, so offline Speak starts sooner (older bundles still play). Settings → **Voice (TTS)** adds **Test Offline Voice** (skips Cloud TTS) and a copyable **Last offline voice run** report: load times, first audio, ms per text token and prefill call, ms per audio frame, Mimi ms, real-time factor, one line per chunk. Mimi now runs on the Neural Engine for every bundle and accepts float16 output. |
 | 6.4.9 | 2026-12-12 | **Pocket TTS voice v2.0.0:** the offline voice bundle (~152 MB) with the KV cache as Core ML state and Mimi in FP16, both on the Neural Engine. Settings → **Voice (TTS)** offers **Update Voice to v2.0.0** when the installed bundle is older (asking first on cellular or a hotspot); older bundles still play, and a v2.0.0 that FU Memo installed is used with no second download. Offline Speak now plays each chunk as soon as it is ready instead of after the whole text. Per-chunk timings and load times are logged (Console: `com.h3rdus.fumail`, `PocketTTS`). |
