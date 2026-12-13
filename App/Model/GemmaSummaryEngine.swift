@@ -3,15 +3,16 @@ import Foundation
 import FUMailKit
 import UIKit
 
-/// Runs the offline LFM2.5 1.2B model (CoreML, `prefill` + `decode` on the Neural Engine) for summaries, following
+/// Runs the offline LFM model (LFM3 1.7B, or an installed LFM2.5 1.2B until it's updated; CoreML, `prefill` + `decode` on the Neural Engine) for summaries, following
 /// FU-LLM-iOS's recommended lifecycle, since it stays large while loaded and the cloud/on-device preference applies:
 /// - not loaded at launch; loaded only when a summary falls back to it,
 /// - released 60 s after the last use, on memory warnings and when the app goes to the background,
 /// - warmed up once after download or update (`prepare()`: load both functions, run one prefill and one decode step,
-///   then release), which compiles it for the Neural Engine (about a minute; iOS caches it for the signed app, so
-///   later loads take well under a second, but may do it again after an app or iOS update),
+///   then release), which compiles it for the Neural Engine (LFM3 about 2 minutes, LFM2.5 about 1; iOS caches it for
+///   the signed app, so later loads take well under a second, but may do it again after an app or iOS update),
 /// - released, and kept from loading, while its files are replaced (`beginReplacement()` / `endReplacement()`),
 ///   and dropped when FU Memo has installed another version in the shared folder.
+/// Each run's and warm-up's timings go to `GemmaRunStats` for Settings.
 actor GemmaSummaryEngine {
     static let shared = GemmaSummaryEngine()
 
@@ -48,8 +49,13 @@ actor GemmaSummaryEngine {
 
     /// A summary of `content`, with `instruction` after it (a 1B model follows an instruction at the end better than one
     /// above the text). Content too long for the context is cut from its end; the instruction stays whole.
-    /// `onPreparing` is called first when the model will likely need its slow first load.
-    func summarize(content: String, instruction: String, onPreparing: @Sendable () async -> Void) async throws -> String {
+    /// `onPreparing` is called first when the model will likely need its slow first load. `kind` labels the timings.
+    func summarize(
+        content: String,
+        instruction: String,
+        kind: GemmaRunStats.Kind = .summary,
+        onPreparing: @Sendable () async -> Void
+    ) async throws -> String {
         releaseTask?.cancel()
         activeRuns += 1
         defer {
@@ -60,7 +66,11 @@ actor GemmaSummaryEngine {
         if loaded == nil, !GemmaModelStore.isPrepared {
             await onPreparing()
         }
+        let clock = ContinuousClock()
+        let start = clock.now
+        let wasLoaded = loaded != nil
         let engine = try await loadIfNeeded()
+        let loadDuration = start.duration(to: clock.now)
         let manifest = engine.manifest
         let config = GemmaGenerationConfig(
             contextLength: manifest.contextLength,
@@ -68,7 +78,8 @@ actor GemmaSummaryEngine {
             bosTokenId: manifest.bosTokenId,
             stopTokenIds: Set(manifest.stopTokenIds),
             maxNewTokens: Self.maxNewTokens,
-            chatFormat: manifest.chatFormat ?? "chatml"
+            chatFormat: manifest.chatFormat ?? "chatml",
+            promptSuffix: manifest.promptSuffix
         )
         let promptTokens = try GemmaGenerator.chatPromptTokens(
             userText: content,
@@ -82,17 +93,37 @@ actor GemmaSummaryEngine {
             prefillChunk: manifest.prefillChunk,
             lmHeadChunks: manifest.lmHeadChunks
         )
-        let output = try await GemmaGenerator.generate(promptTokens: promptTokens, model: step, config: config)
+        let promptStart = clock.now
+        let firstToken = FirstTokenMark()
+        let output = try await GemmaGenerator.generate(promptTokens: promptTokens, model: step, config: config) {
+            firstToken.mark()
+        }
+        let end = clock.now
+        let firstTokenTime = firstToken.value ?? end
+        let decodeSeconds = firstTokenTime.duration(to: end).seconds
+        GemmaRunStats.record(GemmaRunStats(
+            kind: kind,
+            loadSeconds: wasLoaded ? nil : loadDuration.seconds,
+            promptTokens: promptTokens.count,
+            firstTokenSeconds: promptStart.duration(to: firstTokenTime).seconds,
+            outputTokens: output.count,
+            tokensPerSecond: output.count > 0 && decodeSeconds > 0 ? Double(output.count) / decodeSeconds : 0,
+            totalSeconds: start.duration(to: end).seconds,
+            date: Date()
+        ))
         return GemmaGenerator.cleanSummary(engine.tokenizer.decode(output))
     }
 
-    /// The warm-up after a download or update: loads both functions (the Neural Engine compile, about a minute the
+    /// The warm-up after a download or update: loads both functions (the Neural Engine compile, LFM3 about 2 minutes the
     /// first time), runs one `prefill` chunk and one `decode` step on a throwaway KV-cache state so iOS finishes
     /// compiling both, measures the compute plan, then releases the model. Returns the compute plan summary.
     func prepare() async throws -> String {
         release()
         guard !isReplacing else { throw EngineError.updating }
+        let clock = ContinuousClock()
+        let start = clock.now
         let engine = try await Self.load()
+        let loadDuration = start.duration(to: clock.now)
         let manifest = engine.manifest
         let step = try GemmaCoreMLStep(
             prefill: engine.prefill,
@@ -100,12 +131,20 @@ actor GemmaSummaryEngine {
             prefillChunk: manifest.prefillChunk,
             lmHeadChunks: manifest.lmHeadChunks
         )
+        let prefillStart = clock.now
         try await step.prefill(Array(repeating: manifest.bosTokenId, count: manifest.prefillChunk), at: 0)
+        let decodeStart = clock.now
         _ = try await step.decode(manifest.bosTokenId, at: manifest.prefillChunk)
+        let end = clock.now
 
         guard let dir = GemmaModelStore.directory else { throw EngineError.notInstalled }
         let plan = await Self.computePlanSummary(modelURL: dir.appendingPathComponent(manifest.model))
         GemmaModelStore.markPrepared(computePlan: plan)
+        GemmaRunStats.recordWarmUp(
+            "loaded in \(GemmaRunStats.format(loadDuration.seconds)) s · first prefill "
+                + "\(GemmaRunStats.format(prefillStart.duration(to: decodeStart).seconds)) s · first decode "
+                + "\(GemmaRunStats.format(decodeStart.duration(to: end).seconds)) s"
+        )
         return plan
     }
 
@@ -309,5 +348,25 @@ private final class GemmaCoreMLStep: GemmaStepModel, @unchecked Sendable {
             offset += count
         }
         return Int32(bestIndex)
+    }
+}
+
+/// When the first new token was known.
+private final class FirstTokenMark: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ContinuousClock.Instant?
+
+    var value: ContinuousClock.Instant? { lock.withLock { stored } }
+
+    func mark() {
+        let now = ContinuousClock.now
+        lock.withLock { stored = now }
+    }
+}
+
+extension Duration {
+    var seconds: Double {
+        let (seconds, attoseconds) = components
+        return Double(seconds) + Double(attoseconds) / 1e18
     }
 }

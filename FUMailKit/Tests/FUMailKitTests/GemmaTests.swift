@@ -98,6 +98,8 @@ final class GemmaTokenizerTests: XCTestCase {
                 ["id": 1, "content": "<|startoftext|>", "special": true],
                 ["id": 6, "content": "<|im_start|>", "special": true],
                 ["id": 7, "content": "<|im_end|>", "special": true],
+                ["id": 8, "content": "<think>", "special": false],
+                ["id": 9, "content": "</think>", "special": false],
             ],
             "pre_tokenizer": ["type": "ByteLevel"],
             "decoder": ["type": "ByteLevel"],
@@ -117,6 +119,23 @@ final class GemmaTokenizerTests: XCTestCase {
         XCTAssertEqual(Array(prompt.prefix(2)), [1, 6])
         XCTAssertTrue(prompt.contains(7))
         XCTAssertEqual(prompt.last, 10)
+
+        // LFM3's manifest `promptSuffix`: `<think></think>` as its two ids after "assistant\n"; without one, as above.
+        var lfm3 = config
+        lfm3.promptSuffix = "<think></think>"
+        let withSuffix = try GemmaGenerator.chatPromptTokens(userText: "hi", instruction: "hi", tokenizer: tok, config: lfm3)
+        XCTAssertEqual(withSuffix, prompt + [8, 9])
+        lfm3.promptSuffix = nil
+        XCTAssertEqual(
+            try GemmaGenerator.chatPromptTokens(userText: "hi", instruction: "hi", tokenizer: tok, config: lfm3),
+            prompt
+        )
+    }
+
+    func testCleanSummaryDropsThinking() {
+        XCTAssertEqual(GemmaGenerator.cleanSummary("<think>\nLet me count.\n</think>\nYou have 3 events left."),
+                       "You have 3 events left.")
+        XCTAssertEqual(GemmaGenerator.cleanSummary("</think>You have 3 events left."), "You have 3 events left.")
     }
 }
 

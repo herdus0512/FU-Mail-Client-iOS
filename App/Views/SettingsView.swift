@@ -262,7 +262,7 @@ struct SettingsView: View {
             .confirmationDialog("Delete the offline model?", isPresented: $confirmDeleteGemma, titleVisibility: .visible) {
                 Button("Delete Offline Model", role: .destructive) { gemma.delete() }
             } message: {
-                Text("Frees about 930 MB. FU Memo uses the same copy, so it's removed there too.")
+                Text("Frees about \(GemmaModelStore.installedSizeText). FU Memo uses the same copy, so it's removed there too.")
             }
             .confirmationDialog(
                 "Download \(GemmaModelStore.approximateDownloadSize) on cellular?",
@@ -402,16 +402,16 @@ private struct AddressRow: View {
 }
 
 extension SettingsView {
-    /// The offline LFM2.5 1.2B summary model, as FU Memo's Settings: toggle, download with progress, version and
-    /// compute plan. The model is shared with FU Memo; the switch and "prepared" are this app's own.
+    /// The offline LFM3 1.7B summary model, as FU Memo's Settings: toggle, download with progress, version, compute
+    /// plan, a test run and the last run's and warm-up's timings. The model is shared with FU Memo; the switch and "prepared" are this app's own.
     @ViewBuilder
     var offlineSummarySection: some View {
         Section {
-            Toggle("Offline LFM2.5 summary", isOn: $useLocalLLM)
+            Toggle("Offline LFM3 summary", isOn: $useLocalLLM)
                 .onChange(of: useLocalLLM) { _, newValue in
                     GemmaModelStore.useLocalLLM = newValue
                 }
-            LabeledContent("Offline LFM2.5") {
+            LabeledContent("Offline LFM3") {
                 Text(gemma.detail)
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
@@ -429,8 +429,16 @@ extension SettingsView {
             case .preparing:
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Preparing offline model… This takes about a minute, once. Keep FU Mail open and the "
+                    Text("Preparing offline model… This takes about 2 minutes, once. Keep FU Mail open and the "
                          + "screen on until it's done.")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            case .testing:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(GemmaModelStore.isPrepared ? "Summarising a sample day…"
+                         : "Loading and summarising a sample day… (about 2 minutes the first time)")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -452,6 +460,9 @@ extension SettingsView {
                     Button("Prepare Now") { gemma.prepareNow() }
                         .disabled(gemma.isBusy)
                 }
+                Button("Test Offline Model") { gemma.runTest() }
+                    .disabled(gemma.isBusy)
+                offlineStats
                 if !gemma.isUpdateAvailable {
                     Button("Refresh Offline Model") { startDownload(force: true) }
                         .disabled(gemma.isBusy)
@@ -467,11 +478,40 @@ extension SettingsView {
         } header: {
             Text("Offline Summary")
         } footer: {
-            Text("LFM2.5 1.2B runs on the Neural Engine and writes Summarise summaries offline, before Apple "
+            Text("LFM3 1.7B runs on the Neural Engine and writes Summarise summaries offline, before Apple "
                  + "Intelligence. It downloads only when you tap Download and is shared with FU Memo; the switch is per "
-                 + "app.")
+                 + "app. Licensed under LFM Open License v1.0.")
         }
         .onAppear { gemma.refresh() }
+    }
+
+    /// The last run's and warm-up's timings, and the test's summary, to compare a first load with later ones.
+    @ViewBuilder
+    private var offlineStats: some View {
+        if let run = gemma.lastRun {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(run.heading)
+                Text(run.line)
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        if let warmUp = gemma.lastWarmUp {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Last warm-up")
+                Text(warmUp)
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        if let output = gemma.testOutput {
+            Text(output)
+                .appFont(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
     }
 
     private static let voiceTestText = "This is a test of the offline voice. It reads each part aloud as soon as it "

@@ -6,7 +6,8 @@ import UIKit
 
 /// A sentence or two about a quick look, written on this iPhone or iPad (nothing is sent anywhere) by the first of
 /// these that works, as FU Memo's `MemoSummarizer` after its cloud step:
-/// 1. the offline LFM2.5 1.2B model (`GemmaSummaryEngine`), when it's downloaded and "Offline LFM2.5 summary" is on;
+/// 1. the offline LFM model (`GemmaSummaryEngine`: LFM3 1.7B, or LFM2.5 1.2B until updated), when it's downloaded
+///    and "Offline summary" is on;
 /// 2. Apple Intelligence's model on the device (as the Android app falls back to Gemini Nano).
 /// Fails with words to show when neither can.
 enum OnDeviceSummary {
@@ -21,7 +22,7 @@ enum OnDeviceSummary {
     private static let maxContentCharacters = 12_000
 
     /// - Parameters:
-    ///   - allowsSlowOfflineModel: false (for Siri) skips Gemma when its slow first load (about a minute) is likely.
+    ///   - allowsSlowOfflineModel: false (for Siri) skips Gemma when its slow first load (LFM3 about 2 minutes) is likely.
     ///   - onStatus: progress words to show while it works ("Preparing offline model…"), or nil to clear them.
     static func summarize(
         _ kind: QuickLook,
@@ -51,7 +52,7 @@ enum OnDeviceSummary {
                 }
                 await onStatus?(nil)
                 if !text.isEmpty {
-                    return .success(SummaryResult(text: withHeader(text), sourceLabel: "Summary by LFM2.5 1.2B, on this \(device)"))
+                    return .success(SummaryResult(text: withHeader(text), sourceLabel: "Summary by \(GemmaModelStore.modelLabel), on this \(device)"))
                 }
                 gemmaFailure = "it gave no answer"
             } catch {
@@ -60,10 +61,10 @@ enum OnDeviceSummary {
             }
         }
 
-        // Says why LFM2.5 didn't write it, or that it can be downloaded, after a reason Apple Intelligence can't.
+        // Says why the offline model didn't write it, or that it can be downloaded, after a reason Apple Intelligence can't.
         func unavailable(_ reason: String) -> Result<SummaryResult, Problem> {
             if let gemmaFailure {
-                return .failure(Problem(message: "\(reason) Offline LFM2.5 couldn't either: \(gemmaFailure)."))
+                return .failure(Problem(message: "\(reason) Offline \(GemmaModelStore.modelLabel) couldn't either: \(gemmaFailure)."))
             }
             if !GemmaModelStore.isInstalled, GemmaModelStore.useLocalLLM {
                 return .failure(Problem(message: "\(reason) Download the offline model in Settings → Offline Summary to summarise offline."))
@@ -84,7 +85,7 @@ enum OnDeviceSummary {
             return unavailable("Apple Intelligence can't write a summary right now.")
         }
 
-        let gemmaNote = gemmaFailure.map { " (offline LFM2.5: \($0))" } ?? ""
+        let gemmaNote = gemmaFailure.map { " (offline \(GemmaModelStore.modelLabel): \($0))" } ?? ""
         let label = "Summary by Apple Intelligence, on this \(device)\(gemmaNote)"
         do {
             let text = try await LanguageModelSession().respond(to: kind.summaryPrompt(content)).content

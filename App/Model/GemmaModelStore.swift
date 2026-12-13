@@ -2,35 +2,58 @@ import Foundation
 import FUMailKit
 import Network
 
-/// The offline LFM2.5 1.2B summary model: `lfm25-1.2b-ios.zip` (`v2.1.0`, built by FU-LLM-iOS) installed into
+/// The offline LFM3 1.7B summary model: `lfm3-1.7b-ios.zip` (`v3.0.0`, built by FU-LLM-iOS) installed into
 /// `group.com.h3rdus.fuapp/LLM/`, shared with FU Memo. Unlike the voice it's only downloaded when the user taps
 /// Download (or Update) in Settings. The bundle contract (functions, inputs, `manifest.json`) is in FU-LLM-iOS's README.
+/// An installed LFM2.5 1.2B bundle (v2.x) still works and shows "Update available": the model file is the one
+/// `manifest.json` names.
 enum GemmaModelStore {
     /// The bundle version this build expects. An installed bundle with a lower `manifest.json` version shows
     /// "Update available" in Settings. Update it, `expectedDownloadBytes` and the doc comment with each new bundle.
-    static let bundleVersion = "2.1.0"
+    static let bundleVersion = "3.0.0"
     /// `?v=` keeps the CDN from serving an older zip after a new bundle is uploaded.
-    static let bundleURL = URL(string: "https://tts.cooltym.net/lfm25-1.2b-ios.zip?v=\(bundleVersion)")!
-    /// The size of `lfm25-1.2b-ios.zip` v2.1.0, for progress when the server sends no Content-Length.
-    static let expectedDownloadBytes: Int64 = 966_639_260
-    static let approximateDownloadSize = "~922 MB"
+    static let bundleURL = URL(string: "https://tts.cooltym.net/lfm3-1.7b-ios.zip?v=\(bundleVersion)")!
+    /// The size of `lfm3-1.7b-ios.zip` v3.0.0, for progress when the server sends no Content-Length.
+    static let expectedDownloadBytes: Int64 = 1_475_128_921
+    static let approximateDownloadSize = "~1.4 GB"
 
     private static let useLocalLLMDefaultsKey = "use_local_llm"
     private static let preparedFingerprintKey = "gemma_prepared_fingerprint"
     private static let preparedComputePlanKey = "gemma_compute_plan"
 
+    /// The model file isn't listed: it's the one `manifest.json` names (`LFM3_1_7B.mlmodelc`, or
+    /// `LFM25_1_2B.mlmodelc` in an LFM2.5 bundle), checked by `isInstalled`.
     static let installer = AppGroupBundleInstaller(
         folderName: "LLM",
         bundleURL: bundleURL,
-        requiredItems: ["LFM25_1_2B.mlmodelc", "tokenizer.json", "tokenizer_config.json", "LICENSE", "manifest.json"],
+        requiredItems: ["tokenizer.json", "tokenizer_config.json", "LICENSE", "manifest.json"],
         noun: "offline model",
         expectedBytes: expectedDownloadBytes
     )
 
     static var directory: URL? { installer.directory }
-    static var isInstalled: Bool { installer.isInstalled }
+    static var isInstalled: Bool {
+        guard installer.isInstalled, let dir = directory, let manifest = try? loadManifest() else { return false }
+        return FileManager.default.fileExists(atPath: dir.appendingPathComponent(manifest.model).path)
+    }
 
-    /// Settings → "Offline LFM2.5 summary". Per app (`UserDefaults.standard`), on by default, while the model
+    /// Whether the installed bundle is LFM3 (`manifest.json` name "lfm3-…"), not LFM2.5.
+    static var isLFM3Installed: Bool {
+        guard isInstalled, let name = try? loadManifest().name else { return false }
+        return name.lowercased().hasPrefix("lfm3")
+    }
+
+    /// The installed model's name for labels, e.g. "LFM3 1.7B"; this build's model when none is installed.
+    static var modelLabel: String {
+        isInstalled && !isLFM3Installed ? "LFM2.5 1.2B" : "LFM3 1.7B"
+    }
+
+    /// About how much space the installed model takes (for the Delete confirmation).
+    static var installedSizeText: String {
+        isLFM3Installed ? "1.6 GB" : "930 MB"
+    }
+
+    /// Settings → "Offline summary". Per app (`UserDefaults.standard`), on by default, while the model
     /// files remain shared with FU Memo in `group.com.h3rdus.fuapp/LLM/`.
     static var useLocalLLM: Bool {
         get {
@@ -41,6 +64,7 @@ enum GemmaModelStore {
     }
 
     struct Manifest: Decodable, Sendable {
+        let name: String?
         let version: String?
         let model: String
         let contextLength: Int
@@ -50,6 +74,8 @@ enum GemmaModelStore {
         let bosTokenId: Int32
         let stopTokenIds: [Int32]
         let chatFormat: String?
+        /// Text after the assistant header (LFM3: `<think></think>`, which turns its thinking off).
+        let promptSuffix: String?
         let computePlan: String?
     }
 
@@ -97,7 +123,8 @@ enum GemmaModelStore {
 
     // MARK: - Prepared (the Neural Engine compile, cached by iOS)
 
-    /// Changes with the bundle, the app build and iOS, after which iOS may compile the model again (about a minute).
+    /// Changes with the bundle, the app build and iOS, after which iOS may compile the model again (LFM3: about
+    /// 2 minutes).
     private static var fingerprint: String {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         return "\(installedVersion ?? "?")|\(build)|\(ProcessInfo.processInfo.operatingSystemVersionString)"
@@ -133,7 +160,7 @@ enum GemmaModelStore {
     static func install(force: Bool, progress: @escaping @Sendable (Double) -> Void) async throws {
         do {
             _ = try await installer.install(
-                force: force,
+                force: force || !isInstalled,
                 beforeSwap: {
                     await GemmaSummaryEngine.shared.beginReplacement()
                     clearPrepared()

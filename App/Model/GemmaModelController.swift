@@ -1,7 +1,9 @@
 import Foundation
+import FUMailKit
 import Observation
 
-/// Drives Settings' offline-model rows: download or update (with progress), warm-up, refresh and delete. Shared, so a
+/// Drives Settings' offline-model rows: download or update (with progress), warm-up, test run, refresh, delete and the
+/// run stats. Shared, so a
 /// download keeps going and shows its progress again when Settings is closed and reopened. Nothing downloads on its
 /// own: an update is offered in Settings and starts only when tapped.
 @MainActor
@@ -13,6 +15,7 @@ final class GemmaModelController {
         case idle
         case downloading(Double)
         case preparing
+        case testing
         case failed(String)
     }
 
@@ -20,12 +23,15 @@ final class GemmaModelController {
     private(set) var isInstalled = GemmaModelStore.isInstalled
     private(set) var isUpdateAvailable = GemmaModelStore.isUpdateAvailable
     private(set) var detail = ""
+    private(set) var lastRun = GemmaRunStats.last
+    private(set) var lastWarmUp = GemmaRunStats.lastWarmUp
+    private(set) var testOutput: String?
     /// The installed version last seen, to notice FU Memo replacing the shared bundle.
     private var seenVersion = GemmaModelStore.installedVersionNumber
 
     var isBusy: Bool {
         switch phase {
-        case .downloading, .preparing: return true
+        case .downloading, .preparing, .testing: return true
         case .idle, .failed: return false
         }
     }
@@ -46,6 +52,34 @@ final class GemmaModelController {
             Task { await GemmaSummaryEngine.shared.release() }
         }
         refreshDetail()
+        reloadStats()
+    }
+
+    func reloadStats() {
+        lastRun = GemmaRunStats.last
+        lastWarmUp = GemmaRunStats.lastWarmUp
+    }
+
+    /// Summarises a fixed sample day with the offline model directly (skipping Apple Intelligence), with the same
+    /// instruction as the Rest of today quick look, for the stats line.
+    func runTest() {
+        guard !isBusy, isInstalled else { return }
+        phase = .testing
+        testOutput = nil
+        Task {
+            do {
+                testOutput = try await GemmaSummaryEngine.shared.summarize(
+                    content: Self.sampleDay,
+                    instruction: QuickLook.restOfToday.summaryInstruction,
+                    kind: .test
+                ) {}
+                phase = .idle
+            } catch {
+                phase = .failed("Test failed: \(error.localizedDescription)")
+            }
+            reloadStats()
+            refreshDetail()
+        }
     }
 
     /// Downloads (or with `force`, re-downloads) the bundle, then prepares it for the Neural Engine.
@@ -76,8 +110,8 @@ final class GemmaModelController {
         }
     }
 
-    /// The warm-up: loads both functions and runs one prefill and one decode step (the Neural Engine compile, about a
-    /// minute once), and measures the compute plan.
+    /// The warm-up: loads both functions and runs one prefill and one decode step (the Neural Engine compile, LFM3
+    /// about 2 minutes once), and measures the compute plan.
     func prepareNow() {
         guard !isBusy, isInstalled else { return }
         Task {
@@ -111,6 +145,7 @@ final class GemmaModelController {
             _ = try await GemmaSummaryEngine.shared.prepare()
             phase = .idle
             refreshDetail()
+            reloadStats()
         } catch {
             refreshDetail()
             throw error
@@ -130,7 +165,16 @@ final class GemmaModelController {
         } else if GemmaModelStore.isPrepared {
             detail = version + "Ready"
         } else {
-            detail = version + "Prepares on first use (~1 min)"
+            detail = version + "Prepares on first use (~2 min)"
         }
     }
+
+    /// The rest of a sample day, as the Rest of today quick look gives it to the model.
+    private static let sampleDay = """
+        Total remaining events: 4
+        1. 10:30 - Supplier call with Dana (Zoom)
+        2. 13:00 - Lunch with Priya (Harbour Café)
+        3. 15:00 - Budget review
+        4. 17:30 - Pick up parcel (Post office)
+        """
 }

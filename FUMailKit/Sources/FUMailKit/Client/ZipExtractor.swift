@@ -96,7 +96,7 @@ public enum ZipExtractor {
             guard method == 0 || method == 8 else {
                 throw ZipError.unsupportedCompression(method)
             }
-            // Written in pieces so a large entry (the ~920 MB LFM2.5 weights) never sits in memory whole.
+            // Written in pieces so a large entry (the ~1.5 GB LFM3 weights) never sits in memory whole.
             guard fm.createFile(atPath: targetURL.path, contents: nil) else {
                 throw ZipError.decompressionFailed(name)
             }

@@ -63,7 +63,7 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
     }
 
     /// Pre-counted, numbered structured list (`Total remaining events: N` or `Total drafts: N`) without the
-    /// instruction. Offline LFM2.5 gets this and the instruction separately, so any cut takes from the list, never the instruction.
+    /// instruction. The offline LFM model gets this and the instruction separately, so any cut takes from the list, never the instruction.
     public func summaryContent(for answer: Answer, now: Date = .now, timeZone: TimeZone = .autoupdatingCurrent,
                                locale: Locale = .autoupdatingCurrent) -> String {
         switch answer {
