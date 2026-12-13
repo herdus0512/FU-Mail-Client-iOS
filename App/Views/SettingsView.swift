@@ -31,6 +31,7 @@ struct SettingsView: View {
     @State private var confirmCellularVoiceRefresh = false
     @State private var voiceTestSpeaker = Speaker()
     @State private var voiceStats = PocketSpeechStats.lastReport
+    @State private var voiceLoadProblems = PocketSpeechStats.loadProblems
     private var gemma = GemmaModelController.shared
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -229,6 +230,15 @@ struct SettingsView: View {
                                 .textSelection(.enabled)
                         }
                     }
+                    if let voiceLoadProblems {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Offline voice load problems")
+                            Text(voiceLoadProblems)
+                                .appFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
                 } header: {
                     Text("Voice (TTS)")
                 } footer: {
@@ -299,6 +309,7 @@ struct SettingsView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: PocketSpeechStats.didChange)) { _ in
                 voiceStats = PocketSpeechStats.lastReport
+                voiceLoadProblems = PocketSpeechStats.loadProblems
             }
             .onDisappear { voiceTestSpeaker.stop() }
             .onAppear {

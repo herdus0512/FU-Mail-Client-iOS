@@ -220,7 +220,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             bundleVersion: engine.bundleVersion,
             stepContract: engine.stepContract,
             flowLoadSeconds: wasLoaded ? nil : engine.flowLoadSeconds,
-            mimiLoadSeconds: wasLoaded ? nil : engine.mimiLoadSeconds
+            mimiLoadSeconds: wasLoaded ? nil : engine.mimiLoadSeconds,
+            prefillUnavailable: engine.prefillUnavailable
         )
         let start = ContinuousClock.now
         var stream: PCMStream?

@@ -13,11 +13,14 @@ struct PocketSpeechStats: Sendable {
     /// From the start of synthesis (after loading) to the first chunk being scheduled for playback.
     var firstAudioSeconds: Double?
     var chunks: [PocketSpeechEngine.ChunkStats] = []
+    /// The bundle's `prefill` function didn't load, so the text went through `main` one token at a time.
+    var prefillUnavailable = false
 
     var report: String {
         let time = Date().formatted(date: .omitted, time: .shortened)
         let version = bundleVersion.map { "v\($0)" } ?? "unknown version"
-        var lines = ["\(time) · \(version), step contract \(stepContract)"]
+        let prefillNote = prefillUnavailable ? ", prefill unavailable (load failed)" : ""
+        var lines = ["\(time) · \(version), step contract \(stepContract)\(prefillNote)"]
         if let flowLoadSeconds, let mimiLoadSeconds {
             lines.append("loaded in \(Self.seconds(flowLoadSeconds + mimiLoadSeconds)) s (FlowLM "
                          + "\(Self.seconds(flowLoadSeconds)) s, Mimi \(Self.seconds(mimiLoadSeconds)) s)")
@@ -71,6 +74,24 @@ struct PocketSpeechStats: Sendable {
 
     static var lastReport: String? {
         UserDefaults.standard.string(forKey: lastReportKey)
+    }
+
+    private static let loadProblemsKey = "pocket_load_problems"
+    private static let maxLoadProblems = 5
+
+    /// The last few voice load failures, newest first, each with its time: which model, the error and whether the
+    /// retry worked. nil when there have been none.
+    static var loadProblems: String? {
+        let lines = UserDefaults.standard.stringArray(forKey: loadProblemsKey) ?? []
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    static func recordLoadProblem(_ line: String) {
+        let time = Date().formatted(date: .abbreviated, time: .shortened)
+        var lines = UserDefaults.standard.stringArray(forKey: loadProblemsKey) ?? []
+        lines.insert("\(time): \(line)", at: 0)
+        UserDefaults.standard.set(Array(lines.prefix(maxLoadProblems)), forKey: loadProblemsKey)
+        Task { @MainActor in NotificationCenter.default.post(name: didChange, object: nil) }
     }
 
     func record() {

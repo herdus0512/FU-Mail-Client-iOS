@@ -27,7 +27,11 @@ actor GemmaSummaryEngine {
         let manifest: GemmaModelStore.Manifest
     }
 
-    private var loaded: Loaded?
+    private var loaded: Loaded? {
+        didSet { Self.status.setLoaded(loaded != nil) }
+    }
+    /// Whether the model is loaded or loading, readable from any thread (for the Pocket voice's load-failure notes).
+    nonisolated static let status = ModelStatus()
     private var loading: Task<Loaded, Error>?
     private var releaseTask: Task<Void, Never>?
     private var activeRuns = 0
@@ -221,6 +225,8 @@ actor GemmaSummaryEngine {
     }
 
     private static func load() async throws -> Loaded {
+        status.beginLoading()
+        defer { status.endLoading() }
         guard GemmaModelStore.isInstalled, let dir = GemmaModelStore.directory else { throw EngineError.notInstalled }
         let manifest = try GemmaModelStore.loadManifest()
         let modelURL = dir.appendingPathComponent(manifest.model)
@@ -349,6 +355,21 @@ private final class GemmaCoreMLStep: GemmaStepModel, @unchecked Sendable {
         }
         return Int32(bestIndex)
     }
+}
+
+/// The offline model's state for other threads: "loading" (also during the warm-up's load), "loaded" or "not loaded".
+final class ModelStatus: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isLoaded = false
+    private var loads = 0
+
+    var description: String {
+        lock.withLock { loads > 0 ? "loading" : isLoaded ? "loaded" : "not loaded" }
+    }
+
+    func setLoaded(_ value: Bool) { lock.withLock { isLoaded = value } }
+    func beginLoading() { lock.withLock { loads += 1 } }
+    func endLoading() { lock.withLock { loads = max(0, loads - 1) } }
 }
 
 /// When the first new token was known.

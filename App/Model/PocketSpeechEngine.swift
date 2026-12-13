@@ -58,6 +58,8 @@ final class PocketSpeechEngine: @unchecked Sendable {
     /// How long `load()` took for each model; the first load after an update compiles for the Neural Engine.
     let flowLoadSeconds: Double
     let mimiLoadSeconds: Double
+    /// The bundle has a `prefill` function but it didn't load, so text goes through `main` one token at a time.
+    let prefillUnavailable: Bool
     var stepContract: Int { config.stepContract ?? 1 }
     private let flowLM: MLModel
     /// The step model's `prefill` function, when the bundle has one.
@@ -72,6 +74,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
         bundleVersion: String?,
         flowLoadSeconds: Double,
         mimiLoadSeconds: Double,
+        prefillUnavailable: Bool,
         flowLM: MLModel,
         prefillModel: MLModel?,
         mimiDecoder: MLModel,
@@ -83,6 +86,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
         self.bundleVersion = bundleVersion
         self.flowLoadSeconds = flowLoadSeconds
         self.mimiLoadSeconds = mimiLoadSeconds
+        self.prefillUnavailable = prefillUnavailable
         self.flowLM = flowLM
         self.prefillModel = prefillModel
         self.mimiDecoder = mimiDecoder
@@ -124,14 +128,28 @@ final class PocketSpeechEngine: @unchecked Sendable {
 
         let flowURL = dir.appendingPathComponent("PocketFlowLMStep.mlmodelc")
         let mimiURL = dir.appendingPathComponent("PocketMimiDecoder.mlmodelc")
+        // Each model on its own (Core ML can fail a load for a moment, e.g. right after an app update while iOS
+        // re-prepares LFM3): FlowLM main and Mimi are retried once; without `prefill` the text goes through main.
         let clock = ContinuousClock()
         let flowStart = clock.now
-        let flowLM = try MLModel(contentsOf: flowURL, configuration: configuration())
-        let prefillModel = cfg.usesStateCache && (cfg.prefillLen ?? 0) > 0
-            ? try MLModel(contentsOf: flowURL, configuration: configuration(function: "prefill"))
-            : nil
+        let flowLM = try loadModel("FlowLM main", retry: true) {
+            try MLModel(contentsOf: flowURL, configuration: configuration())
+        }
+        var prefillModel: MLModel?
+        var prefillUnavailable = false
+        if cfg.usesStateCache && (cfg.prefillLen ?? 0) > 0 {
+            do {
+                prefillModel = try loadModel("prefill", retry: false) {
+                    try MLModel(contentsOf: flowURL, configuration: configuration(function: "prefill"))
+                }
+            } catch {
+                prefillUnavailable = true
+            }
+        }
         let mimiStart = clock.now
-        let mimiDecoder = try MLModel(contentsOf: mimiURL, configuration: configuration())
+        let mimiDecoder = try loadModel("Mimi", retry: true) {
+            try MLModel(contentsOf: mimiURL, configuration: configuration())
+        }
         let end = clock.now
 
         let version = PocketVoiceStore.installedVersionNumber
@@ -146,6 +164,7 @@ final class PocketSpeechEngine: @unchecked Sendable {
             bundleVersion: version,
             flowLoadSeconds: seconds(flowStart.duration(to: mimiStart)),
             mimiLoadSeconds: seconds(mimiStart.duration(to: end)),
+            prefillUnavailable: prefillUnavailable,
             flowLM: flowLM,
             prefillModel: prefillModel,
             mimiDecoder: mimiDecoder,
@@ -153,6 +172,56 @@ final class PocketSpeechEngine: @unchecked Sendable {
             promptKV: promptKV,
             bosEmb: bosEmb
         )
+    }
+
+    /// Loads one model. A failure is logged with the full error, the time since launch and the offline summary model's
+    /// state, and kept for Settings (`PocketSpeechStats.recordLoadProblem`); with `retry`, the load is tried once more
+    /// after 0.5 s.
+    private static func loadModel(_ label: String, retry: Bool, _ load: () throws -> MLModel) throws -> MLModel {
+        do {
+            return try load()
+        } catch {
+            let detail = describe(error)
+            let context = "\(String(format: "%.1f", secondsSinceLaunch())) s after launch, offline summary model "
+                + GemmaSummaryEngine.status.description
+            log.error("\(label, privacy: .public) load failed (\(context, privacy: .public)): \(detail, privacy: .public)")
+            guard retry else {
+                PocketSpeechStats.recordLoadProblem("\(label) failed (\(context)): \(detail); not retried, continuing without it")
+                throw error
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+            do {
+                let model = try load()
+                log.notice("\(label, privacy: .public) loaded on the retry")
+                PocketSpeechStats.recordLoadProblem("\(label) failed (\(context)): \(detail); the retry worked")
+                return model
+            } catch let retryError {
+                let retryDetail = describe(retryError)
+                log.error("\(label, privacy: .public) retry failed: \(retryDetail, privacy: .public)")
+                PocketSpeechStats.recordLoadProblem(
+                    "\(label) failed (\(context)): \(detail); the retry failed too: \(retryDetail)"
+                )
+                throw retryError
+            }
+        }
+    }
+
+    /// The whole NSError: domain, code and userInfo (the underlying error included).
+    private static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        let info = ns.userInfo.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
+        return "\(ns.domain) \(ns.code): \(ns.localizedDescription)" + (info.isEmpty ? "" : " [\(info)]")
+    }
+
+    /// Seconds since this process started.
+    private static func secondsSinceLaunch() -> Double {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0 else { return -1 }
+        let start = info.kp_proc.p_starttime
+        let started = Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
+        return Date().timeIntervalSince1970 - started
     }
 
     /// The text split into the chunks `synthesizeChunk(text:)` takes, so each can play as soon as it's ready.
