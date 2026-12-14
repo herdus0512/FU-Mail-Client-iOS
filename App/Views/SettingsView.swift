@@ -154,10 +154,8 @@ struct SettingsView: View {
                     }
                 }
 
-                Section {
-                } footer: {
-                    Text("FU Mail for iOS \(AppVersion.text)")
-                        .frame(maxWidth: .infinity)
+                Section("About") {
+                    LabeledContent("Version", value: AppVersion.text)
                 }
             }
             .navigationTitle("Settings")
