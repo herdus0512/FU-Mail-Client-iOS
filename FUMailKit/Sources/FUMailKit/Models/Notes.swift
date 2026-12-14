@@ -32,45 +32,6 @@ public struct NoteFile: Sendable, Equatable, Hashable, Codable, Identifiable {
     }
 }
 
-/// One `### …` entry in a note's section: its heading and the lines under it.
-public struct NoteEntry: Sendable, Equatable, Hashable, Codable {
-    public var heading: String
-    public var lines: [String]
-
-    public init(heading: String, lines: [String]) {
-        self.heading = heading
-        self.lines = lines
-    }
-
-    public var block: [String] { [heading] + lines }
-    public var text: String { block.joined(separator: "\n") }
-    /// The lines under the heading as one text, for editing.
-    public var body: String { lines.joined(separator: "\n") }
-}
-
-/// A note suggested for an entry, and why.
-public struct NoteCandidate: Codable, Sendable, Hashable, Identifiable {
-    public var path: String
-    public var title: String
-    public var reason: String
-    public var score: Double
-    public var id: String { path }
-
-    public init(path: String, title: String, reason: String, score: Double) {
-        self.path = path
-        self.title = title
-        self.reason = reason
-        self.score = score
-    }
-}
-
-/// An entry already in the note that looks like the same email.
-public struct DuplicateMatch: Codable, Sendable, Hashable {
-    public var entry: NoteEntry
-    /// The same Gmail link (certain), rather than similar wording (likely).
-    public var exact: Bool
-}
-
 /// The "Add to note" card: suggested notes, then a preview to edit, then inserted (with Undo).
 public struct NotesCard: Codable, Sendable, Hashable {
     public enum Stage: String, Codable, Sendable { case choosing, preview, inserted, skipped, undone }

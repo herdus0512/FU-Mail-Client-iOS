@@ -2,32 +2,9 @@ import Foundation
 import FUShared
 
 /// Endpoints and helpers for the Cloudflare Worker's Google OAuth flow.
-public enum WorkerAuth {
-    public static let callbackScheme = "fumail"
-    public static let redirectURI = "fumail://auth/callback"
-
-    /// Returns the `https://` origin of `serverURL`, or `nil` when not `https://`.
-    public static func baseURL(for serverURL: URL?) -> URL? {
-        guard let serverURL,
-              serverURL.scheme?.lowercased() == "https",
-              let host = serverURL.host, !host.isEmpty else {
-            return nil
-        }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = host
-        components.port = serverURL.port
-        return components.url
-    }
-
-    public static func loginURL(baseURL: URL) -> URL {
-        var components = URLComponents(url: baseURL.appending(path: "/auth/login"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "redirect_uri", value: redirectURI)]
-        return components.url!
-    }
-
+public extension WorkerAuth {
     /// Extracts the one-time authorization code from `fumail://auth/callback?code=…`.
-    public static func authorizationCode(from callbackURL: URL) throws -> String {
+    static func authorizationCode(from callbackURL: URL) throws -> String {
         let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if let error = items.first(where: { $0.name == "error" })?.value, !error.isEmpty {
             throw RemoteProblem(.unauthorized, "Google sign-in failed (\(error)).")
@@ -39,7 +16,7 @@ public enum WorkerAuth {
     }
 
     /// Exchanges the one-time authorization code at `POST /auth/token` for Worker tokens.
-    public static func exchangeCode(_ code: String, baseURL: URL, using http: URLSession = .shared,
+    static func exchangeCode(_ code: String, baseURL: URL, using http: URLSession = .shared,
                                     now: Date = .now) async throws -> WorkerSession {
         var request = URLRequest(url: baseURL.appending(path: "/auth/token"), timeoutInterval: DesktopAPI.requestTimeout)
         request.httpMethod = "POST"
@@ -60,7 +37,7 @@ public enum WorkerAuth {
     }
 
     /// Best-effort revocation on sign out (`POST /auth/logout`).
-    public static func logout(refreshToken: String, baseURL: URL, using http: URLSession = .shared) async {
+    static func logout(refreshToken: String, baseURL: URL, using http: URLSession = .shared) async {
         var request = URLRequest(url: baseURL.appending(path: "/auth/logout"), timeoutInterval: DesktopAPI.requestTimeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
