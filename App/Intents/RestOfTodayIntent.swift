@@ -27,17 +27,30 @@ struct PendingDraftsIntent: AppIntent {
     }
 }
 
-/// An answer for Siri: a concise count (`QuickLook.siriSummary`), while the card under Siri's reply
-/// and the shortcut's output keep the full list.
+/// An answer for Siri. With no screen to look at (CarPlay, AirPods) Siri reads the list out (`QuickLook.readOut`);
+/// while it shows the list under its reply it says just the count (`QuickLook.siriSummary`). The list shown and the
+/// shortcut's output keep the full text with the real spelling.
 enum SpokenAnswer {
     static func answer(_ kind: QuickLook) async -> some IntentResult & ReturnsValue<String> & ProvidesDialog & ShowsSnippetView {
-        guard let settings = StoredConnection.settings() else { return result(RestOfToday.notSetUp, spoken: RestOfToday.notSetUp) }
+        guard let settings = StoredConnection.settings() else {
+            return result(RestOfToday.notSetUp, readOut: RestOfToday.notSetUp, count: RestOfToday.notSetUp)
+        }
         let answer = await kind.fetch(DesktopAPI(settings: settings, auth: StoredConnection.workerAuth()))
-        return result(QuickLook.lines(answer), spoken: QuickLook.siriSummary(answer))
+        return result(QuickLook.lines(answer), readOut: QuickLook.readOut(answer),
+                      count: SpokenText.spoken(from: QuickLook.siriSummary(answer)))
     }
 
-    static func result(_ text: String, spoken: String) -> some IntentResult & ReturnsValue<String> & ProvidesDialog & ShowsSnippetView {
-        .result(value: text, dialog: IntentDialog(stringLiteral: spoken), view: AnswerView(text: text))
+    static func result(
+        _ text: String,
+        readOut: String,
+        count: String
+    ) -> some IntentResult & ReturnsValue<String> & ProvidesDialog & ShowsSnippetView {
+        .result(
+            value: text,
+            dialog: IntentDialog(full: LocalizedStringResource(stringLiteral: readOut),
+                                 supporting: LocalizedStringResource(stringLiteral: count)),
+            view: AnswerView(text: text)
+        )
     }
 }
 

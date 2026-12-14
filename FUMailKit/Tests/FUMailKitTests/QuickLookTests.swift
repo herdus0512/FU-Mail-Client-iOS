@@ -68,6 +68,47 @@ struct QuickLookTests {
         #expect(QuickLook.siriSummary(.card(.draftList(twoDrafts))) == "You have 2 pending drafts.")
     }
 
+    @Test func siriReadsTheEventsOut() throws {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let au = Locale(identifier: "en_AU")
+        func event(_ id: Int, _ title: String, start: String?, allDay: Bool = false) -> String {
+            let when = start.map { #","start":"\#($0)""# } ?? ""
+            return #"{"server":"google","eventID":"\#(id)","title":"\#(title)","allDay":\#(allDay),"organizedByMe":false,"#
+                + #""recurring":false\#(when)}"#
+        }
+        let card = try decode(EventListCard.self, #"{"kind":{"days":{"_0":1}},"events":["#
+            + [event(1, "Supplier call", start: "2026-12-14T10:30:00Z"), event(2, "Leave", start: nil, allDay: true),
+               event(3, "Ignivo review", start: "2026-12-14T13:00:00Z")].joined(separator: ",")
+            + #"],"problems":[],"duplicatesRemoved":0}"#)
+        let spoken = QuickLook.readOut(.card(.events(card)), timeZone: utc, locale: au)
+        #expect(spoken.hasPrefix("You have 3 events left today: 10:30"))
+        #expect(spoken.contains("Supplier call; all day, Leave; 1:00"))
+        #expect(spoken.hasSuffix(", ig nee voh review."))
+
+        let none = try decode(EventListCard.self, #"{"kind":{"days":{"_0":1}},"events":[],"problems":[],"duplicatesRemoved":0}"#)
+        #expect(QuickLook.readOut(.card(.events(none))) == "Nothing more on today.")
+    }
+
+    @Test func siriReadsTheDraftsOutAndCountsTheRest() throws {
+        let named = #"{"server":"tb","account":"work","draftID":"1","to":[{"name":"Dana","email":"d@x.com"},"#
+            + #"{"email":"e@x.com"}],"subject":"Fwd: RE: Supplier contract","headerMessageID":"<a@x>"}"#
+        let blank = #"{"server":"tb","account":"work","draftID":"2","to":[],"subject":" ","headerMessageID":"<b@x>"}"#
+        let two = try decode(DraftListCard.self, #"{"items":[\#(named),\#(blank)],"problems":[]}"#)
+        #expect(QuickLook.readOut(.card(.draftList(two)))
+                == "You have 2 pending drafts: to Dana and 1 more, Supplier contract; to nobody yet, no subject.")
+
+        let ten = try decode(DraftListCard.self, #"{"items":["# + Array(repeating: draft, count: 10).joined(separator: ",")
+                             + #"],"problems":[]}"#)
+        let spoken = QuickLook.readOut(.card(.draftList(ten)))
+        #expect(spoken.hasPrefix("You have 10 pending drafts: to bob@x.com, Q4; "))
+        #expect(spoken.hasSuffix("; and 2 more."))
+        #expect(spoken.components(separatedBy: "to bob@x.com, Q4").count - 1 == QuickLook.maxReadOutItems)
+    }
+
+    @Test func aProblemIsReadOutAsIs() {
+        #expect(QuickLook.readOut(.problem("Can't reach it.")) == "Can't reach it.")
+    }
+
     @Test func aDraftOpensInANewChat() async throws {
         let stub = Stub(["POST /v1/conversations": .success(#"{"id":"\#(id("NEW").uuidString)"}"#)])
         let client = RemoteClient(transport: stub)

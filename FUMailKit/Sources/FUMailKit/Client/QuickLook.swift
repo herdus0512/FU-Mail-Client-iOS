@@ -29,77 +29,50 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         case problem(String)
     }
 
-    /// Task-specific instruction placed after the numbered list so small on-device models stay grounded.
-    public var summaryInstruction: String {
-        switch self {
-        case .restOfToday:
-            "Answer for reading aloud using only the events listed above. State the exact count of remaining events "
-                + "and briefly read each one with its time and title. Do not invent events, times, or details. "
-                + "Do not use Markdown, bullet points, or emojis."
-        case .pendingDrafts:
-            "Answer for reading aloud using only the drafts listed above. State the exact count of drafts "
-                + "and briefly describe each draft's recipient and subject. Do not invent drafts, recipients, or details. "
-                + "Do not use Markdown, bullet points, or emojis."
-        }
-    }
+    /// Most items Siri reads out; the rest are counted ("…and 3 more").
+    public static let maxReadOutItems = 8
 
-    /// What the model is given: the lines, a blank line, then the instruction.
-    public func summaryPrompt(_ lines: String) -> String { "\(lines)\n\n\(summaryInstruction)" }
-
-    /// Whether the card has zero items (so no on-device summary is needed).
-    public static func isEmpty(_ answer: Answer) -> Bool {
-        switch answer {
-        case .card(.events(let card)): card.events.isEmpty
-        case .card(.draftList(let card)): card.items.isEmpty
-        default: false
-        }
-    }
-
-    /// Numbered prompt with the exact count (and current time for calendar) so the on-device model never miscounts:
-    /// `summaryContent`, a blank line, then `summaryInstruction`.
-    public func summaryPrompt(for answer: Answer, now: Date = .now, timeZone: TimeZone = .autoupdatingCurrent,
-                              locale: Locale = .autoupdatingCurrent) -> String {
-        summaryPrompt(summaryContent(for: answer, now: now, timeZone: timeZone, locale: locale))
-    }
-
-    /// Pre-counted, numbered structured list (`Total remaining events: N` or `Total drafts: N`) without the
-    /// instruction. The offline LFM model gets this and the instruction separately, so any cut takes from the list, never the instruction.
-    public func summaryContent(for answer: Answer, now: Date = .now, timeZone: TimeZone = .autoupdatingCurrent,
+    /// What Siri says when nobody can see the screen (CarPlay, AirPods): the count, then each event's time and title or
+    /// each draft's recipient and subject, e.g. "You have 2 events left today: 10:30 am, Supplier call; 1:00 pm, Lunch
+    /// with Priya." Read straight from the list (no model, so nothing is made up), at most `maxReadOutItems` items,
+    /// with `SpokenText`'s respellings. A problem is said as it is.
+    public static func readOut(_ answer: Answer, timeZone: TimeZone = .autoupdatingCurrent,
                                locale: Locale = .autoupdatingCurrent) -> String {
+        let count = siriSummary(answer)
+        let items: [String]
         switch answer {
         case .card(.events(let card)):
-            let timeStyle = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: timeZone)
-                .hour(.twoDigits(amPM: .omitted))
-                .minute(.twoDigits)
-            let rows = card.events.enumerated().map { index, event -> String in
-                let when = event.allDay
-                    ? "All day"
-                    : (event.start?.formatted(timeStyle) ?? "Scheduled")
-                let location = event.location.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
-                    .map { " (\($0))" } ?? ""
-                return "\(index + 1). \(when) - \(event.title)\(location)"
+            let time = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
+            items = card.events.map { event in
+                let when = event.allDay ? "all day" : event.start.map { $0.formatted(time) }
+                return [when, event.title].compactMap { $0 }.joined(separator: ", ")
             }
-            return (["Total remaining events: \(card.events.count)"] + rows).joined(separator: "\n")
         case .card(.draftList(let card)):
-            let rows = card.items.enumerated().map { index, draft -> String in
-                let first = draft.to.first.map { $0.name.flatMap { $0.isEmpty ? nil : $0 } ?? $0.email } ?? "(no recipient)"
-                let more = draft.to.count > 1 ? " +\(draft.to.count - 1)" : ""
-                let subject = draft.subject.isEmpty ? "(no subject)" : draft.subject
-                var line = "\(index + 1). To: \(first)\(more) | Subject: \(subject)"
-                if let snippet = draft.snippet?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-                    let collapsed = snippet.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-                    let short = collapsed.count > 120 ? String(collapsed.prefix(120)) + "…" : collapsed
-                    line += " | Snippet: \(short)"
-                }
-                return line
+            items = card.items.map { draft in
+                let first = draft.to.first.map { $0.name.flatMap { $0.isEmpty ? nil : $0 } ?? $0.email } ?? "nobody yet"
+                let more = draft.to.count > 1 ? " and \(draft.to.count - 1) more" : ""
+                let subject = spokenSubject(draft.subject)
+                return "to \(first)\(more), \(subject)"
             }
-            return (["Total drafts: \(card.items.count)"] + rows).joined(separator: "\n")
-        default:
-            return Self.lines(answer, timeZone: timeZone, locale: locale)
+        case .card, .problem:
+            items = []
         }
+        guard !items.isEmpty else { return SpokenText.spoken(from: count) }
+        let shown = items.prefix(maxReadOutItems).joined(separator: "; ")
+        let rest = items.count > maxReadOutItems ? "; and \(items.count - maxReadOutItems) more" : ""
+        return SpokenText.spoken(from: "\(count.dropLast()): \(shown)\(rest).")
     }
 
-    /// Concise count-only summary for Siri / Shortcuts (`IntentDialog`).
+    /// A subject for reading aloud: without "Re:" / "Fwd:" prefixes, or "no subject".
+    static func spokenSubject(_ subject: String) -> String {
+        var text = subject.trimmingCharacters(in: .whitespaces)
+        while let range = text.range(of: #"^(re|fw|fwd|aw)\s*:\s*"#, options: [.regularExpression, .caseInsensitive]) {
+            text.removeSubrange(range)
+        }
+        return text.isEmpty ? "no subject" : text
+    }
+
+    /// Concise count-only summary for Siri / Shortcuts (`IntentDialog`), what Siri says while it shows the list.
     public static func siriSummary(_ answer: Answer) -> String {
         switch answer {
         case .card(.events(let card)):
@@ -128,12 +101,6 @@ public enum QuickLook: String, Sendable, Identifiable, CaseIterable {
         case .card: ""
         case .problem(let sentence): sentence
         }
-    }
-
-    /// Whether a summary has speakable text (so the Read aloud button should appear).
-    public static func canReadAloud(_ summary: String?) -> Bool {
-        guard let summary else { return false }
-        return !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func fetch(_ transport: any DesktopTransport) async -> Answer {

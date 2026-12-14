@@ -1,49 +1,28 @@
 import Foundation
 
-/// What Speak (`AVSpeechSynthesizer`) and Siri say for a Quick Look or Shortcuts answer: the text as
-/// shown, with words mapped to IPA (`SpokenText.ipa`) for `AVSpeechSynthesizer` (`AVSpeechSynthesisIPANotationAttribute`).
-/// Only the voice uses it; what's shown and what a shortcut gets keep the real spelling.
+/// How Siri says words it gets wrong in a Siri or Shortcuts answer (`QuickLook.readOut`): each word is replaced by
+/// a respelling Siri reads right ("Traceforce" → "Trace force"). Only what Siri says changes; the list under Siri's
+/// reply and a shortcut's output keep the real spelling. (Siri's spoken reply is plain text, so no IPA.)
 public enum SpokenText {
-    /// Word → IPA notation for `AVSpeechSynthesizer` (`AVSpeechSynthesisIPANotationAttribute`).
-    /// Matched as whole words, ignoring case. Manage with `make say WORD=… IPA="…"`.
-    public static let ipa: [String: String] = [
-        "ignivo": "ɪɡ.ˈni.voʊ",
-        "neoine": "ni.oʊ.aɪn",
+    /// Word → how Siri should say it. Matched as whole words, ignoring case. Manage with
+    /// `make say WORD=… AS="…"`.
+    public static let sounds: [String: String] = [
+        "ignivo": "ig nee voh",
+        "neoine": "nee oh ine",
     ]
 
-    public struct IPARange: Sendable, Equatable {
-        public let range: NSRange
-        public let ipa: String
-
-        public init(range: NSRange, ipa: String) {
-            self.range = range
-            self.ipa = ipa
-        }
-    }
-
-    /// The summary when there is one, else the text; line breaks as pauses.
-    public static func spoken(summary: String?, else text: String) -> String {
-        (summary.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty } ?? text)
-            .replacingOccurrences(of: "\n", with: ". ")
-    }
-
-    /// What `Speaker` (`AVSpeechSynthesizer`) says: the prepared text and `NSRange`s for words in
-    /// `ipa` so `AVSpeechSynthesisIPANotationAttribute` can be attached.
-    public static func utteranceParts(summary: String?, else text: String,
-                                      ipa: [String: String] = SpokenText.ipa) -> (text: String, ipaRanges: [IPARange]) {
-        let prepared = spoken(summary: summary, else: text)
-        guard !ipa.isEmpty else { return (prepared, []) }
-
-        var ranges: [IPARange] = []
-        let nsText = prepared as NSString
-        let fullRange = NSRange(location: 0, length: nsText.length)
-        for (word, notation) in ipa {
+    /// `text` with every word in `sounds` replaced by its respelling.
+    public static func spoken(from text: String, sounds: [String: String] = SpokenText.sounds) -> String {
+        var result = text
+        for (word, sound) in sounds {
             let pattern = "\\b\(NSRegularExpression.escapedPattern(for: word))\\b"
             guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            for match in regex.matches(in: prepared, range: fullRange) {
-                ranges.append(IPARange(range: match.range, ipa: notation))
-            }
+            result = regex.stringByReplacingMatches(
+                in: result,
+                range: NSRange(result.startIndex..., in: result),
+                withTemplate: NSRegularExpression.escapedTemplate(for: sound)
+            )
         }
-        return (prepared, ranges)
+        return result
     }
 }

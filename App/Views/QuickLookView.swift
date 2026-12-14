@@ -9,12 +9,6 @@ struct QuickLookView: View {
     var onOpenChat: (Conversation.ID) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var answer: QuickLook.Answer?
-    @State private var summary: String?
-    @State private var summaryLabel = ""
-    @State private var summaryStatus: String?
-    @State private var summaryNote: String?
-    @State private var summarizing = false
-    @State private var speaker = Speaker()
 
     var body: some View {
         NavigationStack {
@@ -40,7 +34,6 @@ struct QuickLookView: View {
                     case .card:
                         EmptyView()
                     }
-                    if case .card = answer { summarizeSection }
                 }
                 .padding(14)
             }
@@ -55,100 +48,11 @@ struct QuickLookView: View {
                 }
             }
             .task { await load() }
-            .onDisappear { speaker.stop() }
-        }
-    }
-
-    /// Writes an on-device summary (offline Gemma, else Apple Intelligence) into the card without speaking.
-    /// When a non-empty summary is present, a separate speaker button beside the source label reads it aloud.
-    private var summarizeSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                guard let answer else { return }
-                speaker.stop()
-                summarizing = true
-                summary = nil
-                summaryLabel = ""
-                summaryNote = nil
-                Task {
-                    let result = await OnDeviceSummary.summarize(kind, answer: answer) { status in
-                        summaryStatus = status
-                    }
-                    summaryStatus = nil
-                    switch result {
-                    case .success(let result):
-                        summary = result.text
-                        summaryLabel = result.sourceLabel
-                    case .failure(let problem):
-                        summaryNote = problem.message
-                    }
-                    summarizing = false
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if summarizing { ProgressView().controlSize(.small) }
-                    Text("Summarise")
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(summarizing)
-            if let summaryNote { WarningText(summaryNote) }
-            if let summaryStatus {
-                Text(summaryStatus).appFont(.caption).foregroundStyle(.secondary)
-            }
-            if let statusNote = speaker.statusNote {
-                Text(statusNote).appFont(.caption).foregroundStyle(.secondary)
-            }
-            if let summary {
-                Text(summary).appFont(.subheadline)
-                if !summaryLabel.isEmpty || QuickLook.canReadAloud(summary) {
-                    HStack(spacing: 8) {
-                        if !summaryLabel.isEmpty {
-                            Text(summaryLabel).appFont(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if QuickLook.canReadAloud(summary) {
-                            readAloudButton(for: summary)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.top, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private func readAloudButton(for text: String) -> some View {
-        if speaker.isSynthesizing {
-            ProgressView()
-                .controlSize(.small)
-                .accessibilityLabel("Preparing speech")
-        } else if speaker.isSpeaking {
-            Button {
-                speaker.stop()
-            } label: {
-                Image(systemName: "stop.fill")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Stop reading")
-        } else {
-            Button {
-                speaker.speak(text)
-            } label: {
-                Image(systemName: "speaker.wave.2")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Read aloud")
         }
     }
 
     private func load() async {
-        speaker.stop()
         answer = nil
-        summary = nil
-        summaryLabel = ""
-        summaryNote = nil
         answer = await client.quickLook(kind)
     }
 }

@@ -54,7 +54,7 @@ run-fake: build
 # How Siri says a word (the screen keeps the spelling), with the patch version bumped and the tests run:
 # make say WORD=Traceforce AS="Trace force"; make unsay WORD=Traceforce; make sounds lists them.
 say:
-	@python3 tools/spoken_word.py add "$(WORD)" "$(IPA)"
+	@python3 tools/spoken_word.py add "$(WORD)" "$(AS)"
 
 unsay:
 	@python3 tools/spoken_word.py remove "$(WORD)"
@@ -66,7 +66,7 @@ check-ids:
 	@test -n "$(TEAM_ID)" || { echo "Fill in TEAM_ID in local.mk first (cp local.mk.example local.mk)."; exit 1; }
 
 # A release build for the App Store, left unsigned for development (no registered device needed),
-# with entitlements attached so `-exportArchive` provisions and embeds the App Group for TestFlight.
+# with Support/FUMail.entitlements attached (none at present) so `-exportArchive` provisions what it lists.
 archive: check-ids
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Release -destination 'generic/platform=iOS' \
 		-derivedDataPath $(DERIVED) -archivePath $(ARCHIVE) \

@@ -13,9 +13,6 @@ struct FUMailApp: App {
 
     init() {
         Self.styleTitles()
-        // Releases the offline LFM model in the background and on memory warnings; it never loads at launch.
-        GemmaSummaryEngine.installLifecycleObservers()
-        PocketEngineCache.installLifecycleObservers()
     }
 
     var body: some Scene {

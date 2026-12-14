@@ -103,10 +103,6 @@ can't be checked right now. The connection indicator shows Connected, Connecting
 - **Quick actions:** long-press the app's icon for **Rest of Today** and **Pending Drafts**, as in the
   Android app. Each opens the app on that card, asked at once without making a chat; tap a draft to open
   it in a new chat, with its Edit.
-  **Summarise** has Apple Intelligence (or offline Gemma) write a sentence or two about it on the iPhone itself
-  (nothing is sent anywhere); a **Read aloud** button beside its source label reads it with the device voice, and if summarising fails it says
-  why and doesn't speak. Siri says that summary too (the card under its answer has the whole list), or the list when
-  there's no summary within a few seconds.
 - **Siri and Shortcuts:** **Rest of Today** ("What's left today in FU Mail", or in MC Agent, the other name Siri takes) asks the Mac for what's
   left of today's calendar (`GET /v1/calendar/now`, FU Mail 4.6.0 and later) with the app's own saved
   connection, so no token goes into a shortcut, and without opening the app. It returns one line per
@@ -116,6 +112,10 @@ can't be checked right now. The connection indicator shows Connected, Connecting
   drafts across accounts (`GET /v1/drafts?limit=10`): "To Bob Smith: Re: Q4 invoice (work)", or "No
   drafts waiting.". The tokens are readable after the phone's first unlock, so it works from a locked
   phone too.
+  With nothing to look at (CarPlay, AirPods), Siri reads the list out: "You have 3 events left today: 10:30 am,
+  Supplier call; 1:00 pm, Lunch with Priya; …", or each draft's recipient and subject, straight from the list (no
+  model, so nothing is made up), up to 8 items and then "and 4 more". With the screen, it says the count and shows
+  the list.
   Siri says words it gets wrong the way they sound ("Traceforce" as "Trace force"); the screen and a
   shortcut keep the real spelling. The list is `SpokenText.sounds` in FUMailKit; `make say WORD=… AS="…"` adds a word and bumps the
   version (`make unsay WORD=…`, `make sounds`).
