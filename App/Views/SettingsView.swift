@@ -29,32 +29,25 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    SegmentedChoice(options: Appearance.allCases.map { ($0, $0.label) }, selection: $appearance)
-                } header: {
-                    Text("Appearance")
-                }
-
-                Section {
-                    SegmentedChoice(options: TextSize.allCases.map { ($0, $0.label) }, selection: $textSize)
-                } header: {
-                    Text("Text size")
-                } footer: {
-                    Text("Every text 12% smaller or 15% larger than the size set for iOS (Settings → Display & Brightness → "
-                         + "Text Size), as in the Android app.")
-                }
-
-                Section {
-                    AddressRow(label: "Address", placeholder: "https://fumail.example.com", text: $tailscaleURL)
-                } header: {
-                    Text("Mac")
-                } footer: {
-                    Text("Remote Worker (https://<hostname>) with Sign in with Google below, or over Tailscale: "
-                         + "http://<mac>:8765, http://100.x.y.z:8765, or https://<mac>.<tailnet>.ts.net.")
+                Section("Appearance & Text") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Appearance")
+                            .appFont(.caption)
+                            .foregroundStyle(.secondary)
+                        SegmentedChoice(options: Appearance.allCases.map { ($0, $0.label) }, selection: $appearance)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Text size")
+                            .appFont(.caption)
+                            .foregroundStyle(.secondary)
+                        SegmentedChoice(options: TextSize.allCases.map { ($0, $0.label) }, selection: $textSize)
+                    }
                 }
 
                 let authURL = app.authBaseURL(for: tailscaleURL)
-                Section {
+                Section("Connection") {
+                    AddressRow(label: "Address", placeholder: "https://fumail.example.com", text: $tailscaleURL)
+
                     if let session = app.workerSession {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -84,18 +77,7 @@ struct SettingsView: View {
                         }
                         .disabled(signingIn || checking || authURL == nil)
                     }
-                } header: {
-                    Text("Google Sign-In")
-                } footer: {
-                    if let authURL {
-                        Text("Signs in via \(authURL.absoluteString) and sends X-Edge-Token only on https:// "
-                             + "requests alongside your device token.")
-                    } else {
-                        Text("Enter an https:// address above to sign in with Google.")
-                    }
-                }
 
-                Section {
                     HStack {
                         Group {
                             if showToken {
@@ -115,14 +97,7 @@ struct SettingsView: View {
                         .buttonStyle(.borderless)
                         .accessibilityLabel(showToken ? "Hide token" : "Show token")
                     }
-                } header: {
-                    Text("Device token")
-                } footer: {
-                    Text("Make one on the Mac: API → New Device Token…, named for this device. It's shown once. "
-                         + "It's kept in this device's Keychain, never synced or backed up.")
-                }
 
-                Section {
                     Button {
                         save(check: true)
                     } label: {
@@ -135,6 +110,7 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(!canSave)
+
                     if canSaveAnyway {
                         Button("Save anyway") { save(check: false) }
                     }
@@ -144,13 +120,8 @@ struct SettingsView: View {
                     if let problem {
                         WarningText(problem)
                     }
-                }
-
-                if app.hasToken {
-                    Section {
+                    if app.hasToken {
                         Button("Forget token", role: .destructive) { confirmForget = true }
-                    } footer: {
-                        Text("Removes the token from this device. Revoke it on the Mac too (API → Revoke Device Token).")
                     }
                 }
 

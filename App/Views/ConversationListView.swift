@@ -51,7 +51,7 @@ struct ConversationListView: View {
                     .accessibilityLabel("New conversation")
                     .keyboardShortcut("n", modifiers: .command)
                 }
-                Button(action: onSettings) { Image(systemName: "gearshape") }
+                Button(action: onSettings) { Label("Settings", systemImage: "gear") }
                     .accessibilityLabel("Settings")
             }
         }
