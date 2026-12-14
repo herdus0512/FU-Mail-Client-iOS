@@ -30,6 +30,21 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    SegmentedChoice(options: Appearance.allCases.map { ($0, $0.label) }, selection: $appearance)
+                } header: {
+                    Text("Appearance")
+                }
+
+                Section {
+                    SegmentedChoice(options: TextSize.allCases.map { ($0, $0.label) }, selection: $textSize)
+                } header: {
+                    Text("Text size")
+                } footer: {
+                    Text("Every text 12% smaller or 15% larger than the size set for iOS (Settings → Display & Brightness → "
+                         + "Text Size), as in the Android app.")
+                }
+
+                Section {
                     AddressRow(label: "Address", placeholder: "https://fumail.example.com", text: $tailscaleURL)
                 } header: {
                     Text("Mac")
@@ -129,21 +144,6 @@ struct SettingsView: View {
                     if let problem {
                         WarningText(problem)
                     }
-                }
-
-                Section {
-                    SegmentedChoice(options: Appearance.allCases.map { ($0, $0.label) }, selection: $appearance)
-                } header: {
-                    Text("Appearance")
-                }
-
-                Section {
-                    SegmentedChoice(options: TextSize.allCases.map { ($0, $0.label) }, selection: $textSize)
-                } header: {
-                    Text("Text size")
-                } footer: {
-                    Text("Every text 12% smaller or 15% larger than the size set for iOS (Settings → Display & Brightness → "
-                         + "Text Size), as in the Android app.")
                 }
 
                 if app.hasToken {

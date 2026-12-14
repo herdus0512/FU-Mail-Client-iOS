@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		F0A1B2C3D4E5F6A7B8C90010 /* FUMailKit in Frameworks */ = {isa = PBXBuildFile; productRef = F0A1B2C3D4E5F6A7B8C90011 /* FUMailKit */; };
+		F0A1B2C3D4E5F6A7B8C90091 /* FUUI in Frameworks */ = {isa = PBXBuildFile; productRef = F0A1B2C3D4E5F6A7B8C90092 /* FUUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -26,6 +27,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F0A1B2C3D4E5F6A7B8C90010 /* FUMailKit in Frameworks */,
+				F0A1B2C3D4E5F6A7B8C90091 /* FUUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -79,6 +81,7 @@
 			name = FUMail;
 			packageProductDependencies = (
 				F0A1B2C3D4E5F6A7B8C90011 /* FUMailKit */,
+				F0A1B2C3D4E5F6A7B8C90092 /* FUUI */,
 			);
 			productName = FUMail;
 			productReference = F0A1B2C3D4E5F6A7B8C90001 /* FUMail.app */;
@@ -110,6 +113,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				F0A1B2C3D4E5F6A7B8C90013 /* XCLocalSwiftPackageReference "FUMailKit" */,
+				F0A1B2C3D4E5F6A7B8C90090 /* XCLocalSwiftPackageReference "../../Shared/FUShared" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = F0A1B2C3D4E5F6A7B8C90005 /* Products */;
@@ -278,12 +282,21 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = FUMailKit;
 		};
+		F0A1B2C3D4E5F6A7B8C90090 /* XCLocalSwiftPackageReference "../../Shared/FUShared" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../Shared/FUShared;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		F0A1B2C3D4E5F6A7B8C90011 /* FUMailKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FUMailKit;
+		};
+		F0A1B2C3D4E5F6A7B8C90092 /* FUUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F0A1B2C3D4E5F6A7B8C90090 /* XCLocalSwiftPackageReference "../../Shared/FUShared" */;
+			productName = FUUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
