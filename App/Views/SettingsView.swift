@@ -1,13 +1,11 @@
 import AuthenticationServices
 import FUMailKit
+import FUUI
 import SwiftUI
 
 /// The Mac's address, this device's token, and Google Sign-In for remote Worker connections.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("appearance") private var appearance: Appearance = .system
-    @AppStorage("textSize") private var textSize: TextSize = .standard
 
     @State private var tailscaleURL = ""
     @State private var token = ""
@@ -27,129 +25,106 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Appearance & Text") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Appearance")
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
-                        SegmentedChoice(options: Appearance.allCases.map { ($0, $0.label) }, selection: $appearance)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Text size")
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
-                        SegmentedChoice(options: TextSize.allCases.map { ($0, $0.label) }, selection: $textSize)
-                    }
-                }
+        FUSettingsContainer {
+            AppearanceSettingsSection()
 
-                let authURL = app.authBaseURL(for: tailscaleURL)
-                Section("Connection") {
-                    AddressRow(label: "Address", placeholder: "https://fumail.example.com", text: $tailscaleURL)
+            let authURL = app.authBaseURL(for: tailscaleURL)
+            AccountSettingsSection {
+                AddressRow(label: "Address", placeholder: "https://fumail.example.com", text: $tailscaleURL)
 
-                    if let session = app.workerSession {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Signed in with Google").appFont(.subheadline)
-                                if let email = session.email, !email.isEmpty {
-                                    Text(email).appFont(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            if signingIn {
-                                ProgressView()
-                            } else {
-                                Button("Sign out", role: .destructive) { signOutGoogle() }
-                            }
-                        }
-                    } else {
-                        Button {
-                            signInWithGoogle()
-                        } label: {
-                            HStack {
-                                Text("Sign in with Google")
-                                if signingIn {
-                                    Spacer()
-                                    ProgressView()
-                                }
-                            }
-                        }
-                        .disabled(signingIn || checking || authURL == nil)
-                    }
-
+                if let session = app.workerSession {
                     HStack {
-                        Group {
-                            if showToken {
-                                TextField(app.hasToken ? "Saved: paste to replace" : "fum_…", text: $token)
-                            } else {
-                                SecureField(app.hasToken ? "Saved: paste to replace" : "fum_…", text: $token)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Signed in with Google").appFont(.subheadline)
+                            if let email = session.email, !email.isEmpty {
+                                Text(email).appFont(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textContentType(.password)
-                        Button {
-                            showToken.toggle()
-                        } label: {
-                            Image(systemName: showToken ? "eye.slash" : "eye")
+                        Spacer()
+                        if signingIn {
+                            ProgressView()
+                        } else {
+                            SettingsDestructiveButton("Sign out") { signOutGoogle() }
                         }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(showToken ? "Hide token" : "Show token")
                     }
-
+                } else {
                     Button {
-                        save(check: true)
+                        signInWithGoogle()
                     } label: {
                         HStack {
-                            Text("Save and connect")
-                            if checking {
+                            Text("Sign in with Google")
+                            if signingIn {
                                 Spacer()
                                 ProgressView()
                             }
                         }
                     }
-                    .disabled(!canSave)
-
-                    if canSaveAnyway {
-                        Button("Save anyway") { save(check: false) }
-                    }
-                    if let result {
-                        Text(result).appFont(.footnote).foregroundStyle(StatusColors.connected)
-                    }
-                    if let problem {
-                        WarningText(problem)
-                    }
-                    if app.hasToken {
-                        Button("Forget token", role: .destructive) { confirmForget = true }
-                    }
+                    .disabled(signingIn || checking || authURL == nil)
                 }
 
-                Section("About") {
-                    LabeledContent("Version", value: AppVersion.text)
+                HStack {
+                    Group {
+                        if showToken {
+                            TextField(app.hasToken ? "Saved: paste to replace" : "fum_…", text: $token)
+                        } else {
+                            SecureField(app.hasToken ? "Saved: paste to replace" : "fum_…", text: $token)
+                        }
+                    }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.password)
+                    Button {
+                        showToken.toggle()
+                    } label: {
+                        Image(systemName: showToken ? "eye.slash" : "eye")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(showToken ? "Hide token" : "Show token")
+                }
+
+                Button {
+                    save(check: true)
+                } label: {
+                    HStack {
+                        Text("Save and connect")
+                        if checking {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(!canSave)
+
+                if canSaveAnyway {
+                    Button("Save anyway") { save(check: false) }
+                }
+                if let result {
+                    Text(result).appFont(.footnote).foregroundStyle(StatusColors.connected)
+                }
+                if let problem {
+                    WarningText(problem)
+                }
+                if app.hasToken {
+                    SettingsDestructiveButton("Forget token") { confirmForget = true }
                 }
             }
-            .navigationTitle("Settings")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .confirmationDialog("Forget the token?", isPresented: $confirmForget, titleVisibility: .visible) {
-                Button("Forget token", role: .destructive) {
-                    app.forgetToken()
-                    result = "Token removed from this device. Revoke it on the Mac too (API → Revoke Device Token)."
-                    problem = nil
-                }
-            } message: {
-                Text("FU Mail stops connecting until a new token is pasted.")
-            }
-            .onAppear {
-                if tailscaleURL.isEmpty { tailscaleURL = app.tailscaleURL }
-            }
-            .onChange(of: tailscaleURL) { canSaveAnyway = false }
-            .onChange(of: token) { canSaveAnyway = false }
+
+            AboutSettingsSection(appName: "FU Mail")
         }
+        .confirmationDialog("Forget the token?", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Forget token", role: .destructive) {
+                app.forgetToken()
+                result = "Token removed from this device. Revoke it on the Mac too (API → Revoke Device Token)."
+                problem = nil
+            }
+        } message: {
+            Text("FU Mail stops connecting until a new token is pasted.")
+        }
+        .onAppear {
+            if tailscaleURL.isEmpty { tailscaleURL = app.tailscaleURL }
+        }
+        .onChange(of: tailscaleURL) { canSaveAnyway = false }
+        .onChange(of: token) { canSaveAnyway = false }
     }
 
     private func save(check: Bool) {
@@ -231,7 +206,7 @@ private struct AddressRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: FUSpacing.xs) {
             Text(label).appFont(.caption, weight: .semibold).foregroundStyle(.secondary)
             TextField(placeholder, text: $text)
                 .keyboardType(.URL)
@@ -240,6 +215,6 @@ private struct AddressRow: View {
                 .autocorrectionDisabled()
             if let warning { WarningText(warning) }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, FUSpacing.xs)
     }
 }
