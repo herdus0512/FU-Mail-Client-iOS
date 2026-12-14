@@ -1,51 +1,5 @@
 import Foundation
-
-/// A Cloudflare Worker Google OAuth session, kept in the Keychain alongside the Mac's `fum_…` device token.
-public struct WorkerSession: Codable, Equatable, Sendable {
-    public var accessToken: String
-    public var refreshToken: String
-    public var expiresAt: Date
-    public var sub: String?
-    public var email: String?
-
-    public init(accessToken: String, refreshToken: String, expiresAt: Date, sub: String? = nil, email: String? = nil) {
-        self.accessToken = accessToken
-        self.refreshToken = refreshToken
-        self.expiresAt = expiresAt
-        self.sub = sub
-        self.email = email
-    }
-
-    /// True when `expiresAt` is within `leeway` seconds of `now`.
-    public func needsRefresh(now: Date = .now, leeway: TimeInterval = 60) -> Bool {
-        expiresAt.timeIntervalSince(now) <= leeway
-    }
-}
-
-/// JSON returned by `POST /auth/token` and `POST /auth/refresh`.
-public struct WorkerTokenResponse: Codable, Equatable, Sendable {
-    public var accessToken: String
-    public var refreshToken: String
-    public var expiresIn: TimeInterval
-    public var sub: String?
-    public var email: String?
-
-    enum CodingKeys: String, CodingKey {
-        case accessToken = "access_token"
-        case refreshToken = "refresh_token"
-        case expiresIn = "expires_in"
-        case sub
-        case email
-    }
-
-    public func session(now: Date = .now) -> WorkerSession {
-        WorkerSession(accessToken: accessToken,
-                      refreshToken: refreshToken,
-                      expiresAt: now.addingTimeInterval(expiresIn),
-                      sub: sub,
-                      email: email)
-    }
-}
+import FUShared
 
 /// Endpoints and helpers for the Cloudflare Worker's Google OAuth flow.
 public enum WorkerAuth {

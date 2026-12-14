@@ -1,28 +1,5 @@
 import Foundation
-
-// Copied from the Mac app (Sources/FUMailCore/Mail/Drafts.swift), without the parts that only the
-// Mac uses to save drafts. Keep in step with it.
-
-/// What the draft editor shows. Address fields are comma-separated "Name <email>" text. The Mac needs
-/// every field, so all of them are always sent.
-public struct DraftForm: Sendable, Hashable, Codable {
-    public var to: String
-    public var cc: String
-    public var bcc: String
-    public var subject: String
-    public var body: String
-    public var replyAll: Bool
-
-    public init(to: String = "", cc: String = "", bcc: String = "", subject: String = "", body: String = "",
-                replyAll: Bool = false) {
-        self.to = to
-        self.cc = cc
-        self.bcc = bcc
-        self.subject = subject
-        self.body = body
-        self.replyAll = replyAll
-    }
-}
+import FUShared
 
 /// The email a new draft replies to.
 public struct ReplyContext: Sendable, Hashable, Codable {
