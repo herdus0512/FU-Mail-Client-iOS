@@ -4,22 +4,6 @@ import Foundation
 // change: `Card` reads a kind this version doesn't know (or can't read) as `.unsupported`, so a newer
 // Mac never stops a whole conversation from loading.
 
-public struct EmailAddress: Codable, Sendable, Hashable {
-    public var name: String?
-    public var email: String
-
-    public init(name: String?, email: String) {
-        self.name = name
-        self.email = email
-    }
-
-    /// The name when there is one, otherwise the address.
-    public var display: String {
-        if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
-        return email
-    }
-}
-
 /// Enough to fetch an email again: which server, which account, and the server's own IDs.
 public struct EmailRef: Codable, Sendable, Hashable {
     public var server: String

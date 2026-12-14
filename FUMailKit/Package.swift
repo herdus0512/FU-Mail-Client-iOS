@@ -12,8 +12,14 @@ let package = Package(
     products: [
         .library(name: "FUMailKit", targets: ["FUMailKit"])
     ],
+    dependencies: [
+        .package(path: "../../../Shared/FUShared")
+    ],
     targets: [
-        .target(name: "FUMailKit"),
+        .target(
+            name: "FUMailKit",
+            dependencies: [.product(name: "FUShared", package: "FUShared")]
+        ),
         .testTarget(name: "FUMailKitTests", dependencies: ["FUMailKit"], resources: [.copy("Fixtures")]),
     ]
 )
