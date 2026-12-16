@@ -125,9 +125,9 @@ struct PagingTests {
     private func shown(_ client: RemoteClient) -> [UUID] { client.state.conversation(chat)?.messages.map(\.id) ?? [] }
     private func settle() async { try? await Task.sleep(for: .milliseconds(150)) }
 
-    private func open() async -> RemoteClient {
+    private func open(now: @escaping @Sendable () -> Date = { .now }) async -> RemoteClient {
         let client = RemoteClient(transport: desktop, backoff: Backoff(first: .milliseconds(20), max: .milliseconds(100)),
-                                  retryPauses: [.seconds(60)])
+                                  retryPauses: [.seconds(60)], now: now)
         client.start()
         await eventually("connected") { client.state.connection.connected && client.state.conversations.count == 1 }
         client.loadMessages(chat)
@@ -321,6 +321,95 @@ struct PagingTests {
         client.close()
     }
 
+    // MARK: The same second (the API's dates are whole seconds)
+
+    /// This device's clock, in seconds after the chat's first `updatedAt` (2026-11-24T09:00:00Z).
+    private final class Clock: Sendable {
+        private let seconds: Mutex<Double>
+        init(_ seconds: Double) { self.seconds = Mutex(seconds) }
+        func set(_ value: Double) { seconds.withLock { $0 = value } }
+        var now: Date { t0 + 3_600 * 24 * 11 + 3_600 + seconds.withLock { $0 } }
+    }
+
+    @Test func aMessageInTheSameSecondAsTheLastUpdateIsFetched() async {
+        let clock = Clock(0.4)
+        let client = await open { clock.now }
+        // Added while away, in the second this device was last up to date: the list looks unchanged.
+        desktop.set { $0.messages.append("M46") }
+        clock.set(5)
+        await reconnect(client)
+        #expect(desktop.chatGets().last == "GET /v1/conversations/\(chat)?after=\(id("M45"))")
+        #expect(shown(client) == ids(names(16, 46)))
+        // Up to date well after that second now: skipped again.
+        let asked = desktop.chatGets().count
+        await reconnect(client)
+        await settle()
+        #expect(desktop.chatGets().count == asked)
+        client.close()
+    }
+
+    @Test func anEventMovesWhenThisDeviceWasLastUpToDate() async {
+        let clock = Clock(0.4)
+        let client = await open { clock.now }
+        clock.set(10)
+        desktop.push(#"{"type":"busy","messageID":"\#(id("X"))","busy":true}"#)
+        await eventually("the event") { client.state.busyMessages.contains(id("X")) }
+        let asked = desktop.chatGets().count
+        await reconnect(client)
+        await settle()
+        #expect(desktop.chatGets().count == asked)  // last changed ten seconds before: nothing can be missing
+        client.close()
+    }
+
+    @Test func aMessageAddedDuringASlowCatchUpIsFetchedNextTime() async {
+        let clock = Clock(0.4)
+        let client = await open { clock.now }
+        clock.set(300.3)
+        desktop.set {
+            $0.messages.append("M46")
+            $0.updatedAt = "2026-11-24T09:05:00Z"
+            $0.holdAfter = true
+        }
+        let (asked, commands) = (desktop.chatGets().count, desktop.count("GET /v1/commands"))
+        desktop.drop()
+        await eventually("asked for what's new") { desktop.chatGets().count > asked }
+        // Added in the same second, after the answer was written; its event is lost. The answer takes five seconds.
+        desktop.set { $0.messages.append("M47") }
+        clock.set(305)
+        desktop.set { $0.holdAfter = false }
+        await eventually("caught up") {
+            desktop.count("GET /v1/commands") > commands && client.state.connection.connected && client.state.outOfDate.isEmpty
+        }
+        #expect(shown(client).last == id("M46"))
+        await reconnect(client)
+        #expect(desktop.chatGets().last == "GET /v1/conversations/\(chat)?after=\(id("M46"))")
+        #expect(shown(client).last == id("M47"))
+        client.close()
+    }
+
+    @Test func aFailedCatchUpDoesntCountAsUpToDate() async {
+        let clock = Clock(0.4)
+        let client = await open { clock.now }
+        clock.set(330)
+        desktop.set {
+            $0.messages.append("M46")
+            $0.updatedAt = "2026-11-24T09:05:00Z"
+            $0.failAfter = true
+        }
+        let commands = desktop.count("GET /v1/commands")
+        desktop.drop()
+        await eventually("reconnected, the chat still out of date") {
+            desktop.count("GET /v1/commands") > commands && client.state.connection.connected && client.state.outOfDate[chat] != nil
+        }
+        // An event, then another drop: the list has the dates from last time, but M46 never came.
+        desktop.push(#"{"type":"busy","messageID":"\#(id("X"))","busy":true}"#)
+        await eventually("the event") { client.state.busyMessages.contains(id("X")) }
+        await reconnect(client)
+        #expect(desktop.chatGets().last == "GET /v1/conversations/\(chat)?after=\(id("M45"))")
+        #expect(shown(client).last == id("M46"))
+        client.close()
+    }
+
     @Test func aConfigReloadStillFetchesTheNewestPage() async {
         let client = await open()
         let asked = desktop.chatGets().count
@@ -350,10 +439,10 @@ struct PagingStateTests {
         state.conversations = [conversation(messages)]
         return state
     }
-    private func plan(_ before: RemoteState, _ item: ConversationListItem) -> Refetch? {
+    private func plan(_ before: RemoteState, _ item: ConversationListItem, upToDateAt: Date? = nil) -> Refetch? {
         var after = before
         after.setList([item])
-        return after.refetchPlan(before: before)[chat]
+        return after.refetchPlan(before: before, upToDateAt: upToDateAt)[chat]
     }
     private func shown(_ state: RemoteState) -> [UUID]? { state.conversation(chat)?.messages.map(\.id) }
 
@@ -382,6 +471,30 @@ struct PagingStateTests {
         #expect(plan(listed, row(t0 + 1, changedAt: t0 + 2)) == .full)
         // A Mac that starts sending changedAt equal to updatedAt: nothing changed.
         #expect(plan(loaded(["M1"]), row(changedAt: t0)) == .skip)
+    }
+
+    @Test func thePlanFetchesNewerForAChangeInTheSecondItWasLastUpToDate() {
+        let before = loaded(["M1", "M2"])
+        // The dates are the same, but a message later in that second would look so too.
+        #expect(plan(before, row(), upToDateAt: t0) == .newer)
+        #expect(plan(before, row(), upToDateAt: t0 + 0.9) == .newer)
+        #expect(plan(before, row(), upToDateAt: t0 + 1) == .newer)  // the boundary
+        #expect(plan(before, row(), upToDateAt: t0 - 60) == .newer)  // changed since
+        #expect(plan(before, row(), upToDateAt: t0 + 1.1) == .skip)
+        #expect(plan(before, row(), upToDateAt: nil) == .skip)
+        // changedAt is what's compared when the Mac sends it.
+        var listed = before
+        listed.setList([row(changedAt: t0 + 10)])
+        #expect(plan(listed, row(changedAt: t0 + 10), upToDateAt: t0 + 10.5) == .newer)
+        #expect(plan(listed, row(changedAt: t0 + 10), upToDateAt: t0 + 12) == .skip)
+    }
+
+    @Test func theSameSecondDoesntTurnAFullFetchIntoNewer() {
+        var answering = loaded(["M1"])
+        answering.chatStatus[chat] = "Checking…"
+        #expect(plan(answering, row(), upToDateAt: t0) == .full)
+        #expect(plan(loaded([]), row(), upToDateAt: t0) == .full)
+        #expect(plan(loaded(["M1"]), row(changedAt: t0 + 1), upToDateAt: t0) == .full)  // changed in place
     }
 
     @Test func newerMessagesAreAppendedOnce() {

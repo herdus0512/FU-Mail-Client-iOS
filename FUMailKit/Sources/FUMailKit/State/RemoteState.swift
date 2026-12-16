@@ -77,9 +77,10 @@ public enum OutOfDate: Equatable, Sendable {
 
 /// How a loaded chat is fetched again after reconnecting (`RemoteState.refetchPlan`).
 public enum Refetch: Equatable, Sendable {
-    /// Unchanged over there and nothing was happening in it: the copy here stands.
+    /// Unchanged over there (well before this device was last up to date) and nothing was happening in it:
+    /// the copy here stands.
     case skip
-    /// A message was added: only the messages after the newest one here (`?after=`).
+    /// A message was added, or may have been in the same second: only the messages after the newest one here (`?after=`).
     case newer
     /// Active, empty, or changed in place: its newest page again (`?limit=`).
     case full
@@ -141,16 +142,18 @@ public struct RemoteState: Equatable, Sendable {
     }
 
     /// After reconnecting: how each loaded chat in this state (the list just applied) is fetched again,
-    /// compared with `before` (the state before the list).
+    /// compared with `before` (the state before the list). `upToDateAt`: when this device was last up to date.
     /// - Skipped: nothing was happening in it, it has messages here, and its `changedAt` (falling back to
-    ///   `updatedAt`) is unchanged.
+    ///   `updatedAt`) is unchanged, and from before the second of `upToDateAt`.
     /// - Its newest page in full (`?limit=`): one that was active (`busyMessages` only covers the messages
     ///   returned, so `?after=` would leave older ones busy), one that's empty here (an empty chat made here
     ///   isn't listed until used, and a 404 must still drop it), and one changed in place (`changedAt` moved
     ///   while `updatedAt` didn't, or past it: a card action, a placeholder replaced, a summary filled in),
     ///   which `?after=` wouldn't bring.
-    /// - Otherwise only its newer messages (`?after=`).
-    public func refetchPlan(before: RemoteState) -> [Conversation.ID: Refetch] {
+    /// - Otherwise only its newer messages (`?after=`). Also when its date is unchanged but in or after the
+    ///   second of `upToDateAt`: the API's dates are whole seconds, so a message added later in that second
+    ///   doesn't show in them.
+    public func refetchPlan(before: RemoteState, upToDateAt: Date?) -> [Conversation.ID: Refetch] {
         var plan: [Conversation.ID: Refetch] = [:]
         for conversation in conversations where !unloaded.contains(conversation.id) {
             let id = conversation.id
@@ -164,7 +167,8 @@ public struct RemoteState: Equatable, Sendable {
             let changed = wasChanged != nowChanged
             let inPlace = changed && (!added || nowChanged > conversation.updatedAt)
             let active = before.isActive(id)
-            plan[id] = if !changed && !active { .skip } else if active || inPlace { .full } else { .newer }
+            let sameSecond = upToDateAt.map { nowChanged >= $0 - 1 } ?? false
+            plan[id] = if active || inPlace { .full } else if changed || sameSecond { .newer } else { .skip }
         }
         return plan
     }

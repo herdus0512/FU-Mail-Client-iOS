@@ -55,6 +55,9 @@ public final class RemoteClient {
     /// Out-of-date chats to fetch only their newer messages (`?after=`), from this round's resync plan; any
     /// other gets its newest page.
     @ObservationIgnored private var newerOnly: Set<Conversation.ID> = []
+    /// When the chats here were last known to match the Mac's: the last event or catch-up. The API's dates are
+    /// whole seconds, so the next catch-up asks again for chats changed in or after that second.
+    @ObservationIgnored private var upToDateAt: Date?
 
     /// Messages per page of a chat (`?limit=`), as the Mac's.
     public static let pageLimit = 30
@@ -137,7 +140,15 @@ public final class RemoteClient {
     func receive(_ text: String) -> APIEvent? {
         guard let event = try? APICoding.decoder.decode(APIEvent.self, from: Data(text.utf8)) else { return nil }
         apply(event)
+        markUpToDate(at: now())
         return event
+    }
+
+    /// Not while a loaded chat is still out of date: what it missed is from before this, and the next
+    /// catch-up has to look for it.
+    private func markUpToDate(at date: Date) {
+        guard !closed, state.outOfDate.isEmpty else { return }
+        upToDateAt = date
     }
 
     func apply(_ event: APIEvent) {
@@ -166,6 +177,8 @@ public final class RemoteClient {
         }
         // What each loaded chat was like before the list, to see which changed over there.
         let before = state
+        // What's fetched is at least as new as this; by the end, it may be seconds old.
+        let began = now()
         // On its own, so a failure below doesn't leave old suggestions showing.
         async let commands: Void = refreshCommands()
         do {
@@ -177,7 +190,7 @@ public final class RemoteClient {
             try await list
             // The chats already open here (the list says which are still there and which changed), all at
             // once too.
-            let plan = state.refetchPlan(before: before)
+            let plan = state.refetchPlan(before: before, upToDateAt: upToDateAt)
             newerOnly.formUnion(plan.filter { $0.value == .newer }.keys)
             if let failure = await refetchLoaded(plan: plan) { report(failure) }
             let openEditors = try await editors
@@ -190,6 +203,7 @@ public final class RemoteClient {
         } catch {
             report(error)
         }
+        if !Task.isCancelled { markUpToDate(at: began) }
     }
 
     /// A new round: what's being fetched from before it may be old, and so may the events recorded for it.

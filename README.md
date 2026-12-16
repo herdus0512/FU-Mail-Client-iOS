@@ -131,7 +131,8 @@ can't be checked right now. The connection indicator shows Connected, Connecting
   connection drops, it reconnects (1 s, doubling up to 30 s) and fetches again only the chats that
   changed: just their new messages (`?after=`), or the newest 30 for a chat that was busy or answering,
   or changed in place (`changedAt`, from a Mac that sends it). A chat whose `changedAt` (else
-  `updatedAt`) is unchanged isn't fetched.
+  `updatedAt`) is unchanged isn't fetched, unless that's in or after the second this device was last up to
+  date: the dates are whole seconds, so it's asked for new messages anyway.
 
 ## Using it
 
