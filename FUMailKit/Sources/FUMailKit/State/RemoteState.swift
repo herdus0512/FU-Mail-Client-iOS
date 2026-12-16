@@ -153,7 +153,11 @@ public struct RemoteState: Equatable, Sendable {
     /// - Otherwise only its newer messages (`?after=`). Also when its date is unchanged but in or after the
     ///   second of `upToDateAt`: the API's dates are whole seconds, so a message added later in that second
     ///   doesn't show in them.
-    public func refetchPlan(before: RemoteState, upToDateAt: Date?) -> [Conversation.ID: Refetch] {
+    ///
+    /// `owed`: fetches planned earlier that haven't worked yet. The list they came from already moved the dates
+    /// here, so comparing dates no longer shows them: each chat gets at least what it's owed.
+    public func refetchPlan(before: RemoteState, upToDateAt: Date?,
+                            owed: [Conversation.ID: Refetch] = [:]) -> [Conversation.ID: Refetch] {
         var plan: [Conversation.ID: Refetch] = [:]
         for conversation in conversations where !unloaded.contains(conversation.id) {
             let id = conversation.id
@@ -167,8 +171,9 @@ public struct RemoteState: Equatable, Sendable {
             let changed = wasChanged != nowChanged
             let inPlace = changed && (!added || nowChanged > conversation.updatedAt)
             let active = before.isActive(id)
+            let owes = owed[id] ?? .skip
             let sameSecond = upToDateAt.map { nowChanged >= $0 - 1 } ?? false
-            plan[id] = if active || inPlace { .full } else if changed || sameSecond { .newer } else { .skip }
+            plan[id] = if active || inPlace || owes == .full { .full } else if changed || sameSecond || owes == .newer { .newer } else { .skip }
         }
         return plan
     }

@@ -23,6 +23,12 @@ final class Pager: DesktopTransport {
         var holdAfter = false
         /// The next `?after=` fails (500).
         var failAfter = false
+        /// `?limit=` fails (500) while true.
+        var failLimit = false
+        /// `/v1/info` fails (500) while true, after the list has been answered.
+        var failInfo = false
+        /// What M45 says: changed in place.
+        var lastText = "text M45"
         var stream: AsyncThrowingStream<StreamItem, Error>.Continuation?
     }
 
@@ -52,13 +58,19 @@ final class Pager: DesktopTransport {
         }
         let path = String(fullPath.prefix { $0 != "?" })
         let answer: String = switch "\(method) \(path)" {
-        case "GET /v1/info": try fixture("info.json")
+        case "GET /v1/info": try await info(now)
         case "GET /v1/editors", "GET /v1/commands": "[]"
         case "GET /v1/conversations": "[\(row(now))}]"
         case "GET /v1/conversations/\(chat.uuidString)": try await detail(fullPath, now)
         default: #"{"ok":true}"#
         }
         return Data(answer.utf8)
+    }
+
+    private func info(_ now: State) async throws -> String {
+        guard now.failInfo else { return try fixture("info.json") }
+        await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+        throw Problems.forStatus(500, reason: "info broke", url: display)
     }
 
     /// As the Mac's `GET conversations/{id}`.
@@ -93,8 +105,10 @@ final class Pager: DesktopTransport {
             }
             await held { $0.holdAfter }
         }
+        if value("limit") != nil, now.failLimit { throw Problems.forStatus(500, reason: "limit broke", url: display) }
+        let messages = page.map(Self.message).joined(separator: ",").replacingOccurrences(of: "text M45", with: now.lastText)
         let busy = page.filter(now.busy.contains).map { "\"\(id($0))\"" }.joined(separator: ",")
-        return #"{"conversation":\#(row(now)),"messages":[\#(page.map(Self.message).joined(separator: ","))]},"#
+        return #"{"conversation":\#(row(now)),"messages":[\#(messages)]},"#
             + #""answering":false,"busyMessages":[\#(busy)]"# + (hasMore.map { #","hasMore":\#($0)"# } ?? "") + "}"
     }
 
@@ -410,6 +424,73 @@ struct PagingTests {
         client.close()
     }
 
+    // MARK: A fetch that failed is still owed after another reconnect
+
+    private func lastText(_ client: RemoteClient) -> String? {
+        client.state.conversation(chat)?.messages.first { $0.id == id("M45") }?.text
+    }
+
+    /// Dropped, then connected again with the chat's fetch (or the info) failed.
+    private func reconnectFailing(_ client: RemoteClient) async {
+        let commands = desktop.count("GET /v1/commands")
+        desktop.drop()
+        await eventually("reconnected, the chat still out of date") {
+            desktop.count("GET /v1/commands") > commands && client.state.connection.connected && client.state.outOfDate[chat] != nil
+        }
+    }
+
+    @Test func aFailedFullFetchIsMadeAgainAfterAnotherReconnect() async {
+        desktop.set { $0.changedAt = "2026-11-24T09:00:00Z" }
+        let client = await open()
+        desktop.set {
+            $0.lastText = "changed"
+            $0.changedAt = "2026-11-24T09:01:00Z"
+            $0.failLimit = true
+        }
+        await reconnectFailing(client)
+        #expect(lastText(client) == "text M45")
+        desktop.set { $0.failLimit = false }
+        await reconnect(client)  // the list is as it was last time
+        #expect(desktop.chatGets().last == "GET /v1/conversations/\(chat)?limit=30")
+        #expect(lastText(client) == "changed")
+        // Fetched: nothing is owed any more.
+        let asked = desktop.chatGets().count
+        await reconnect(client)
+        await settle()
+        #expect(desktop.chatGets().count == asked)
+        client.close()
+    }
+
+    @Test func aChangeListedWhenTheInfoFailedIsFetchedAfterAnotherReconnect() async {
+        desktop.set { $0.changedAt = "2026-11-24T09:00:00Z" }
+        let client = await open()
+        desktop.set {
+            $0.lastText = "changed"
+            $0.changedAt = "2026-11-24T09:01:00Z"
+            $0.failInfo = true
+        }
+        await reconnectFailing(client)
+        desktop.set { $0.failInfo = false }
+        await reconnect(client)
+        #expect(lastText(client) == "changed")
+        client.close()
+    }
+
+    @Test func aFailedConfigReloadIsMadeAgainAfterAReconnect() async {
+        let client = await open()
+        desktop.set {
+            $0.lastText = "changed"
+            $0.failLimit = true
+        }
+        let asked = desktop.chatGets().count
+        desktop.push(#"{"type":"config_changed"}"#)
+        await eventually("asked") { desktop.chatGets().count > asked && client.state.outOfDate[chat] != nil }
+        desktop.set { $0.failLimit = false }
+        await reconnect(client)
+        #expect(lastText(client) == "changed")
+        client.close()
+    }
+
     @Test func aConfigReloadStillFetchesTheNewestPage() async {
         let client = await open()
         let asked = desktop.chatGets().count
@@ -495,6 +576,19 @@ struct PagingStateTests {
         #expect(plan(answering, row(), upToDateAt: t0) == .full)
         #expect(plan(loaded([]), row(), upToDateAt: t0) == .full)
         #expect(plan(loaded(["M1"]), row(changedAt: t0 + 1), upToDateAt: t0) == .full)  // changed in place
+    }
+
+    @Test func thePlanFetchesWhatsStillOwed() {
+        func plan(_ item: ConversationListItem, owed: Refetch) -> Refetch? {
+            let before = loaded(["M1"])
+            var after = before
+            after.setList([item])
+            return after.refetchPlan(before: before, upToDateAt: nil, owed: [chat: owed])[chat]
+        }
+        #expect(plan(row(), owed: .newer) == .newer)
+        #expect(plan(row(), owed: .full) == .full)
+        #expect(plan(row(t0 + 1), owed: .full) == .full)  // a new message since doesn't make it less
+        #expect(plan(row(changedAt: t0 + 1), owed: .newer) == .full)
     }
 
     @Test func newerMessagesAreAppendedOnce() {

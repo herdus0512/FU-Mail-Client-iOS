@@ -52,9 +52,9 @@ public final class RemoteClient {
     @ObservationIgnored private var retries: [Conversation.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var refetch: Task<Void, Never>?
     @ObservationIgnored private let retryPauses: [Duration]
-    /// Out-of-date chats to fetch only their newer messages (`?after=`), from this round's resync plan; any
-    /// other gets its newest page.
-    @ObservationIgnored private var newerOnly: Set<Conversation.ID> = []
+    /// What each out-of-date chat still has to fetch, until that works: from the last resync's plan, or its
+    /// newest page after config_changed. Kept over a reconnect, as the dates here no longer show it.
+    @ObservationIgnored private var owed: [Conversation.ID: Refetch] = [:]
     /// When the chats here were last known to match the Mac's: the last event or catch-up. The API's dates are
     /// whole seconds, so the next catch-up asks again for chats changed in or after that second.
     @ObservationIgnored private var upToDateAt: Date?
@@ -119,6 +119,7 @@ public final class RemoteClient {
                         if receive(text)?.type == "config_changed" {
                             startRound()
                             update { $0.markLoadedOutOfDate() }
+                            for id in state.outOfDate.keys { owed[id] = .full }
                             refetch = Task { await refetchLoaded(retrying: true) }
                         }
                     }
@@ -181,6 +182,14 @@ public final class RemoteClient {
         let began = now()
         // On its own, so a failure below doesn't leave old suggestions showing.
         async let commands: Void = refreshCommands()
+        var planned = false
+        /// How each chat is fetched, kept until it has been.
+        func plan() -> [Conversation.ID: Refetch] {
+            planned = true
+            let plan = state.refetchPlan(before: before, upToDateAt: upToDateAt, owed: owed)
+            owed = plan.filter { $0.value != .skip }
+            return plan
+        }
         do {
             async let info: Void = refreshInfo()
             async let list: Void = refreshList()
@@ -190,12 +199,12 @@ public final class RemoteClient {
             try await list
             // The chats already open here (the list says which are still there and which changed), all at
             // once too.
-            let plan = state.refetchPlan(before: before, upToDateAt: upToDateAt)
-            newerOnly.formUnion(plan.filter { $0.value == .newer }.keys)
-            if let failure = await refetchLoaded(plan: plan) { report(failure) }
+            if let failure = await refetchLoaded(plan: plan()) { report(failure) }
             let openEditors = try await editors
             update { $0.setEditors(openEditors) }
         } catch {
+            // The list may have come even so, and moved the dates here.
+            if !planned { _ = plan() }
             report(error)
         }
         do {
@@ -209,7 +218,6 @@ public final class RemoteClient {
     /// A new round: what's being fetched from before it may be old, and so may the events recorded for it.
     private func startRound() {
         round += 1
-        newerOnly = []
         for number in fetches.keys { fetches[number]?.events = [] }
         stopUpdating()
     }
@@ -246,7 +254,7 @@ public final class RemoteClient {
             for pause in pauses {
                 try? await Task.sleep(for: pause)
                 guard !Task.isCancelled, state.outOfDate[id] != nil else { return }
-                try? await fetchConversation(id, newer: newerOnly.contains(id))
+                try? await fetchConversation(id, newer: owed[id] == .newer)
                 guard !Task.isCancelled, state.outOfDate[id] != nil else { return }
             }
             update { $0.outOfDate[id] = .failed }
@@ -333,6 +341,7 @@ public final class RemoteClient {
             switch answer {
             case .success(let detail):
                 shownFetch[id] = number
+                owed[id] = nil
                 update { $0.setDetail(detail, after: after, reapplying: fetch.events) }
             case .failure(let problem as RemoteProblem) where problem.kind == .notFound && state.isEmptyChat(id):
                 update { $0.removeConversation(id) }  // checked just now: nothing can have arrived in between
