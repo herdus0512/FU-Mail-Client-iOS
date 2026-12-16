@@ -56,7 +56,7 @@ public final class RemoteClient {
     /// newest page after config_changed. Kept over a reconnect, as the dates here no longer show it.
     @ObservationIgnored private var owed: [Conversation.ID: Refetch] = [:]
     /// When the chats here were last known to match the Mac's: the last event or catch-up. The API's dates are
-    /// whole seconds, so the next catch-up asks again for chats changed in or after that second.
+    /// whole seconds, so the next catch-up asks again for chats changed around then or since (`dateLeeway`).
     @ObservationIgnored private var upToDateAt: Date?
 
     /// Messages per page of a chat (`?limit=`), as the Mac's.
@@ -110,7 +110,11 @@ public final class RemoteClient {
                         await resync()
                         if !Task.isCancelled {
                             state.connection.connected = true
-                            for id in state.outOfDate.keys { startRetries(id) }
+                            // Without a plan for it (the list failed), its newest page.
+                            for id in state.outOfDate.keys {
+                                owed[id] = owed[id] ?? .full
+                                startRetries(id)
+                            }
                         }
                         pause = backoff.first
                     case .data(let text):
@@ -155,6 +159,8 @@ public final class RemoteClient {
     func apply(_ event: APIEvent) {
         guard !closed else { return }
         record(event)
+        // Its newest message here won't be the one before those it missed any more: `?after=` would skip them.
+        if event.type == "message_appended", let id = event.conversationID, owed[id] == .newer { owed[id] = .full }
         for effect in state.apply(event) {
             switch effect {
             case .refreshList: run(quiet: true) { try await self.refreshList() }

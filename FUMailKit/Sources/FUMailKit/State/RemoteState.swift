@@ -80,7 +80,7 @@ public enum Refetch: Equatable, Sendable {
     /// Unchanged over there (well before this device was last up to date) and nothing was happening in it:
     /// the copy here stands.
     case skip
-    /// A message was added, or may have been in the same second: only the messages after the newest one here (`?after=`).
+    /// A message was added, or may have been without its date showing it: only the messages after the newest one here (`?after=`).
     case newer
     /// Active, empty, or changed in place: its newest page again (`?limit=`).
     case full
@@ -141,18 +141,22 @@ public struct RemoteState: Equatable, Sendable {
         chatStatus[id] != nil || conversation(id)?.messages.contains { busyMessages.contains($0.id) } == true
     }
 
+    /// How long before `upToDateAt` a chat's last change may be and still hide another in its second: that second,
+    /// and some for this device's clock being ahead of the Mac's, or an event slow to arrive.
+    static let dateLeeway: TimeInterval = 10
+
     /// After reconnecting: how each loaded chat in this state (the list just applied) is fetched again,
     /// compared with `before` (the state before the list). `upToDateAt`: when this device was last up to date.
     /// - Skipped: nothing was happening in it, it has messages here, and its `changedAt` (falling back to
-    ///   `updatedAt`) is unchanged, and from before the second of `upToDateAt`.
+    ///   `updatedAt`) is unchanged, and from more than `dateLeeway` before `upToDateAt`.
     /// - Its newest page in full (`?limit=`): one that was active (`busyMessages` only covers the messages
     ///   returned, so `?after=` would leave older ones busy), one that's empty here (an empty chat made here
     ///   isn't listed until used, and a 404 must still drop it), and one changed in place (`changedAt` moved
     ///   while `updatedAt` didn't, or past it: a card action, a placeholder replaced, a summary filled in),
     ///   which `?after=` wouldn't bring.
-    /// - Otherwise only its newer messages (`?after=`). Also when its date is unchanged but in or after the
-    ///   second of `upToDateAt`: the API's dates are whole seconds, so a message added later in that second
-    ///   doesn't show in them.
+    /// - Otherwise only its newer messages (`?after=`). Also when its date is unchanged but later than
+    ///   `dateLeeway` before `upToDateAt`: the API's dates are whole seconds, so a message added later in the
+    ///   same second doesn't show in them.
     ///
     /// `owed`: fetches planned earlier that haven't worked yet. The list they came from already moved the dates
     /// here, so comparing dates no longer shows them: each chat gets at least what it's owed.
@@ -172,8 +176,8 @@ public struct RemoteState: Equatable, Sendable {
             let inPlace = changed && (!added || nowChanged > conversation.updatedAt)
             let active = before.isActive(id)
             let owes = owed[id] ?? .skip
-            let sameSecond = upToDateAt.map { nowChanged >= $0 - 1 } ?? false
-            plan[id] = if active || inPlace || owes == .full { .full } else if changed || sameSecond || owes == .newer { .newer } else { .skip }
+            let mayHideOne = upToDateAt.map { nowChanged >= $0 - Self.dateLeeway } ?? false
+            plan[id] = if active || inPlace || owes == .full { .full } else if changed || mayHideOne || owes == .newer { .newer } else { .skip }
         }
         return plan
     }
@@ -291,7 +295,11 @@ public struct RemoteState: Equatable, Sendable {
         }
         let known = Set(conversations[index].messages.map(\.id))
         let added = returned.filter { !known.contains($0.id) }.map { typed[$0.id]?.applied(to: $0) ?? $0 }
-        conversations[index].messages += added
+        // Right after `after` and what's here of the answer: one that came as an event since is newer.
+        let last = conversations[index].messages.lastIndex { message in
+            message.id == after || returned.contains { $0.id == message.id }
+        }
+        conversations[index].messages.insert(contentsOf: added, at: last.map { $0 + 1 } ?? conversations[index].messages.count)
         conversations[index].title = detail.conversation.title
         conversations[index].updatedAt = detail.conversation.updatedAt
         for message in added {

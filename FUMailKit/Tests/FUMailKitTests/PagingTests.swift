@@ -27,6 +27,8 @@ final class Pager: DesktopTransport {
         var failLimit = false
         /// `/v1/info` fails (500) while true, after the list has been answered.
         var failInfo = false
+        /// The list fails (500) while true.
+        var failList = false
         /// What M45 says: changed in place.
         var lastText = "text M45"
         var stream: AsyncThrowingStream<StreamItem, Error>.Continuation?
@@ -60,6 +62,7 @@ final class Pager: DesktopTransport {
         let answer: String = switch "\(method) \(path)" {
         case "GET /v1/info": try await info(now)
         case "GET /v1/editors", "GET /v1/commands": "[]"
+        case "GET /v1/conversations" where now.failList: throw Problems.forStatus(500, reason: "list broke", url: display)
         case "GET /v1/conversations": "[\(row(now))}]"
         case "GET /v1/conversations/\(chat.uuidString)": try await detail(fullPath, now)
         default: #"{"ok":true}"#
@@ -350,7 +353,7 @@ struct PagingTests {
         let client = await open { clock.now }
         // Added while away, in the second this device was last up to date: the list looks unchanged.
         desktop.set { $0.messages.append("M46") }
-        clock.set(5)
+        clock.set(20)
         await reconnect(client)
         #expect(desktop.chatGets().last == "GET /v1/conversations/\(chat)?after=\(id("M45"))")
         #expect(shown(client) == ids(names(16, 46)))
@@ -362,16 +365,26 @@ struct PagingTests {
         client.close()
     }
 
+    @Test func aClockSomeSecondsAheadDoesntHideTheSameSecond() async {
+        let clock = Clock(8)
+        let client = await open { clock.now }
+        desktop.set { $0.messages.append("M46") }
+        await reconnect(client)
+        #expect(desktop.chatGets().last == "GET /v1/conversations/\(chat)?after=\(id("M45"))")
+        #expect(shown(client).last == id("M46"))
+        client.close()
+    }
+
     @Test func anEventMovesWhenThisDeviceWasLastUpToDate() async {
         let clock = Clock(0.4)
         let client = await open { clock.now }
-        clock.set(10)
+        clock.set(20)
         desktop.push(#"{"type":"busy","messageID":"\#(id("X"))","busy":true}"#)
         await eventually("the event") { client.state.busyMessages.contains(id("X")) }
         let asked = desktop.chatGets().count
         await reconnect(client)
         await settle()
-        #expect(desktop.chatGets().count == asked)  // last changed ten seconds before: nothing can be missing
+        #expect(desktop.chatGets().count == asked)  // last changed twenty seconds before: nothing can be missing
         client.close()
     }
 
@@ -387,9 +400,9 @@ struct PagingTests {
         let (asked, commands) = (desktop.chatGets().count, desktop.count("GET /v1/commands"))
         desktop.drop()
         await eventually("asked for what's new") { desktop.chatGets().count > asked }
-        // Added in the same second, after the answer was written; its event is lost. The answer takes five seconds.
+        // Added in the same second, after the answer was written; its event is lost. The answer takes half a minute.
         desktop.set { $0.messages.append("M47") }
-        clock.set(305)
+        clock.set(330)
         desktop.set { $0.holdAfter = false }
         await eventually("caught up") {
             desktop.count("GET /v1/commands") > commands && client.state.connection.connected && client.state.outOfDate.isEmpty
@@ -471,6 +484,42 @@ struct PagingTests {
         }
         await reconnectFailing(client)
         desktop.set { $0.failInfo = false }
+        await reconnect(client)
+        #expect(lastText(client) == "changed")
+        client.close()
+    }
+
+    @Test func aMessageMissedBeforeANewerOneArrivesIsStillFetched() async {
+        let client = await open()
+        desktop.set {
+            $0.messages.append("M46")
+            $0.updatedAt = "2026-11-24T09:05:00Z"
+            $0.failAfter = true
+        }
+        await reconnectFailing(client)
+        // ?after= the newest message here would skip M46 now.
+        desktop.set { $0.messages.append("M47") }
+        desktop.push(#"{"type":"message_appended","conversationID":"\#(chat)","message":\#(Pager.message("M47"))}"#)
+        await eventually("the event") { shown(client).last == id("M47") }
+        client.loadMessages(chat)  // reopened: tried again at once
+        await eventually("up to date") { client.state.outOfDate.isEmpty }
+        #expect(Array(shown(client).suffix(3)) == ids(["M45", "M46", "M47"]))
+        client.close()
+    }
+
+    @Test func aChangeFromWhileTheListFailedIsFetchedLater() async {
+        desktop.set { $0.changedAt = "2026-11-24T09:00:00Z" }
+        let client = await open()
+        desktop.set {
+            $0.lastText = "changed"
+            $0.changedAt = "2026-11-24T09:01:00Z"
+            $0.failList = true
+        }
+        await reconnectFailing(client)
+        // Connected, and a list asked for by an event moves the dates here.
+        desktop.set { $0.failList = false }
+        desktop.push(#"{"type":"conversations_changed"}"#)
+        await eventually("the list") { client.state.changedAt[chat] == t0 + 3_600 * 24 * 11 + 3_600 + 60 }
         await reconnect(client)
         #expect(lastText(client) == "changed")
         client.close()
@@ -559,15 +608,15 @@ struct PagingStateTests {
         // The dates are the same, but a message later in that second would look so too.
         #expect(plan(before, row(), upToDateAt: t0) == .newer)
         #expect(plan(before, row(), upToDateAt: t0 + 0.9) == .newer)
-        #expect(plan(before, row(), upToDateAt: t0 + 1) == .newer)  // the boundary
+        #expect(plan(before, row(), upToDateAt: t0 + 10) == .newer)  // the boundary
         #expect(plan(before, row(), upToDateAt: t0 - 60) == .newer)  // changed since
-        #expect(plan(before, row(), upToDateAt: t0 + 1.1) == .skip)
+        #expect(plan(before, row(), upToDateAt: t0 + 10.1) == .skip)
         #expect(plan(before, row(), upToDateAt: nil) == .skip)
         // changedAt is what's compared when the Mac sends it.
         var listed = before
         listed.setList([row(changedAt: t0 + 10)])
         #expect(plan(listed, row(changedAt: t0 + 10), upToDateAt: t0 + 10.5) == .newer)
-        #expect(plan(listed, row(changedAt: t0 + 10), upToDateAt: t0 + 12) == .skip)
+        #expect(plan(listed, row(changedAt: t0 + 10), upToDateAt: t0 + 21) == .skip)
     }
 
     @Test func theSameSecondDoesntTurnAFullFetchIntoNewer() {
@@ -600,6 +649,13 @@ struct PagingStateTests {
         #expect(state.busyMessages == [id("M1"), id("M4")])  // only the messages it sent are changed
         #expect(state.conversation(chat)?.updatedAt == t0 + 9)
         #expect(state.moreMessages.contains(chat))  // ?after= says nothing about older ones
+    }
+
+    @Test func newerMessagesGoBeforeOneThatCameAsAnEvent() {
+        // M4 came as an event while ?after=M2 was on its way; its answer was written before M4.
+        var state = loaded(["M1", "M2", "M4"])
+        state.setNewer(detail(["M3"]), after: id("M2"))
+        #expect(shown(state) == ["M1", "M2", "M3", "M4"].map(id))
     }
 
     @Test func aWholeChatSentForAfterReplacesTheCopy() {
