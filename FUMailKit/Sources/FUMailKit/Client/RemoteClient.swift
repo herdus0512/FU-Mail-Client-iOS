@@ -91,7 +91,24 @@ public final class RemoteClient {
         self.now = now
         self.cache = cache
         self.cacheDelay = cacheDelay
-        if let cache, let snapshot = cache.load() {
+        restoreCache()
+    }
+
+    /// Whether the cache has been read (or there was none to read).
+    @ObservationIgnored private var cacheRead = false
+
+    /// The copy kept last time, shown until the Mac's comes. Not read while the device is locked (iOS may
+    /// start the app then): tried again on `start()`, and nothing is saved over it until it's been read.
+    private func restoreCache() {
+        guard let cache, !cacheRead else { return }
+        switch cache.read() {
+        case .locked:
+            return
+        case .nothing:
+            cacheRead = true
+        case .kept(let snapshot):
+            cacheRead = true
+            guard state.conversations.isEmpty else { return }  // the Mac's came first
             state.restore(snapshot)
             // As it was when it was saved: the catch-up on connecting fetches what changed since.
             upToDateAt = snapshot.savedAt
@@ -106,6 +123,7 @@ public final class RemoteClient {
     /// Opens the event stream (the app came on screen), fetching everything shown once it's open.
     public func start() {
         guard !closed, eventsTask == nil else { return }
+        restoreCache()
         startRound()
         eventsTask = Task { await runEvents() }
     }
@@ -133,6 +151,8 @@ public final class RemoteClient {
     /// Keeps the copy in `store` from now on, or (nil) stops keeping it. Deleting the file is the caller's.
     public func setCache(_ store: ChatCacheStore?) {
         cache = store
+        // Turned on: what's here now is what's kept (the file went when it was turned off).
+        cacheRead = true
         if store == nil {
             cacheSave?.cancel()
             cacheSave = nil
@@ -163,7 +183,7 @@ public final class RemoteClient {
     private func saveCache() {
         cacheSave?.cancel()
         cacheSave = nil
-        guard let cache, !closed else { return }
+        guard let cache, !closed, cacheRead else { return }
         let snapshot = ChatCache.snapshot(of: state, recent: recent, upToDateAt: upToDateAt, owed: owed, key: cache.key)
         recent = snapshot.recent
         if let bytes = cache.save(snapshot) {

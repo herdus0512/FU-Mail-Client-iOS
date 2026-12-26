@@ -160,6 +160,33 @@ struct CacheTests {
         later.close()
     }
 
+    @Test func aCopyThatCantBeReadYetIsReadOnStartAndNotSavedOverMeanwhile() async throws {
+        await openAndLeave(store())
+        // As a file iOS keeps locked until the device is unlocked.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        let later = client(store())
+        #expect(later.state.conversations.isEmpty)
+        later.loadMessages(chat)  // would save soon after
+        try? await Task.sleep(for: .milliseconds(100))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        #expect(store().load()?.keptChats == 1)  // not saved over
+        later.start()
+        #expect(shown(later) == names(16, 45).map(id))
+        later.close()
+    }
+
+    @Test func turnedOnAgainWhatsHereIsKept() async {
+        let first = client(nil)
+        first.start()
+        await eventually("connected") { first.state.connection.connected && first.state.conversations.count == 1 }
+        first.loadMessages(chat)
+        await eventually("the chat") { !first.state.unloaded.contains(chat) }
+        first.setCache(store())
+        #expect(store().load()?.keptChats == 1)
+        #expect(first.cacheSummary?.chats == 1)
+        first.close()
+    }
+
     @Test func turnedOffNothingMoreIsSaved() async {
         let first = client(store())
         first.setCache(nil)

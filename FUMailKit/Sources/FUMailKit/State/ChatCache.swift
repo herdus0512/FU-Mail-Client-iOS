@@ -111,15 +111,30 @@ public final class ChatCacheStore: Sendable {
 
     public static var defaultURL: URL { URL.applicationSupportDirectory.appending(path: "chat-cache.json") }
 
-    /// The copy kept for this Mac and token, if any. Another's (or another version's) is deleted.
-    public func load() -> ChatCacheSnapshot? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
+    public enum Read: Equatable, Sendable {
+        /// None kept for this Mac and token.
+        case nothing
+        /// There's a file, but it can't be read now: the device is locked (iOS may start the app then).
+        case locked
+        case kept(ChatCacheSnapshot)
+    }
+
+    /// The copy kept for this Mac and token. Another's (or another version's, or one that can't be read as
+    /// one) is deleted.
+    public func read() -> Read {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .nothing }
+        guard let data = try? Data(contentsOf: url) else { return .locked }
         guard let snapshot = try? APICoding.decoder.decode(ChatCacheSnapshot.self, from: data),
               snapshot.version == ChatCacheSnapshot.currentVersion, snapshot.key == key else {
             clear()
-            return nil
+            return .nothing
         }
-        return snapshot
+        return .kept(snapshot)
+    }
+
+    /// `read()`'s copy, if there is one.
+    public func load() -> ChatCacheSnapshot? {
+        if case .kept(let snapshot) = read() { snapshot } else { nil }
     }
 
     /// Writes it in place at once (never half written). The size written, or nil when it couldn't be.

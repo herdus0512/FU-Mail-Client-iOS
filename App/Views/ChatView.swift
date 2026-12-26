@@ -47,13 +47,23 @@ struct ChatView: View {
         }
         #endif
         .onChange(of: client.state.unloaded.contains(id)) { client.loadMessages(id) }
+        // Opened while the Mac couldn't be reached: fetched once it can be.
+        .onChange(of: client.state.connection.connected) { _, connected in
+            if connected { client.loadMessages(id) }
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         if let conversation {
             if client.state.unloaded.contains(id) {
-                ProgressView("Loading…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                if client.state.connection.indicator == .failed {
+                    // Not kept offline (`ChatCache`), and the Mac can't be reached.
+                    ContentUnavailableView("Not kept offline", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                                           description: Text("This chat opens once FU Mail can reach your Mac. The \(ChatCache.keptChats) chats you opened last can be read offline."))
+                } else {
+                    ProgressView("Loading…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else if conversation.messages.isEmpty {
                 Text("Type a command such as /unread, /inbox, /search bob, /today or /help, or ask in plain words.")
                     .appFont(.callout)
