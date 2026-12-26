@@ -19,6 +19,9 @@ struct ConversationListView: View {
     @State private var newTitle = ""
     @State private var deleting: Conversation?
 
+    /// The iPad's narrow sidebar keeps its cards; the iPhone's lists run the full width, as on Android.
+    private static let isPad = UIDevice.current.userInterfaceIdiom == .pad
+
     var body: some View {
         VStack(spacing: 0) {
             Banners(client: app.client)
@@ -32,7 +35,7 @@ struct ConversationListView: View {
                 NotSetUp(onSettings: onSettings)
             }
         }
-        .background(Color(.systemGroupedBackground))
+        .background(Self.isPad ? Color(.systemGroupedBackground) : Color(.systemBackground))
         .navigationTitle("FU Mail")
         .toolbar {
             // Side by side (iPad), the indicator sits over the chat, leaving the narrow column room.
@@ -115,7 +118,7 @@ struct ConversationListView: View {
                         }
                 }
             }
-            .listStyle(.insetGrouped)
+            .modifier(ListLook(inset: Self.isPad))
         }
     }
 
@@ -135,7 +138,7 @@ struct ConversationListView: View {
                 })) { hit in
                     SearchHitRow(hit: hit)
                 }
-                .listStyle(.insetGrouped)
+                .modifier(ListLook(inset: Self.isPad))
             }
         } else {
             ProgressView().padding()
@@ -165,6 +168,20 @@ struct ConversationListView: View {
         } catch is CancellationError {
         } catch {
             searchProblem = (error as? RemoteProblem)?.message ?? error.localizedDescription
+        }
+    }
+}
+
+/// Cards in a grouped list (the iPad's sidebar), or rows from edge to edge (the iPhone), which leave
+/// the titles the most room, above all in landscape.
+private struct ListLook: ViewModifier {
+    var inset: Bool
+
+    func body(content: Content) -> some View {
+        if inset {
+            content.listStyle(.insetGrouped)
+        } else {
+            content.listStyle(.plain)
         }
     }
 }
