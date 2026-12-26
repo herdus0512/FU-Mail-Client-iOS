@@ -1,4 +1,5 @@
 import FUMailKit
+import FUUI
 import SwiftUI
 
 /// The conversations, newest first, with history search across them. Swipe to delete; touch and
@@ -104,8 +105,10 @@ struct ConversationListView: View {
         } else {
             List(selection: $selection) {
                 ForEach(conversations) { conversation in
-                    ConversationRow(conversation: conversation, answering: client.state.isAnswering(conversation.id))
+                    ConversationRow(conversation: conversation, answering: client.state.isAnswering(conversation.id),
+                                    dot: !Self.isPad)
                         .tag(conversation.id)
+                        .modifier(RowInsets(on: !Self.isPad))
                         .swipeActions {
                             Button("Delete", systemImage: "trash", role: .destructive) { deleting = conversation }
                         }
@@ -189,16 +192,43 @@ private struct ListLook: ViewModifier {
 private struct ConversationRow: View {
     var conversation: Conversation
     var answering: Bool
+    /// The iPhone's look, as FU SNS's chat list: a dot on the left while the Mac answers, then the
+    /// title in bold and the date. The iPad's sidebar keeps the spinner.
+    var dot: Bool
 
     var body: some View {
         // One line, as the Android app: the title, then the date on the right.
-        HStack(spacing: 8) {
-            Text(conversation.title).appFont(.callout).lineLimit(1)
-            Spacer(minLength: 8)
-            if answering { ProgressView().controlSize(.small) }
-            Text(CardDates.short(conversation.updatedAt))
-                .appFont(.caption)
-                .foregroundStyle(.secondary)
+        HStack(spacing: FUSpacing.sm) {
+            if dot {
+                Circle().fill(answering ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear))
+                    .frame(width: 9, height: 9)
+                    .accessibilityLabel("Answering")
+                    .accessibilityHidden(!answering)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(conversation.title).appFont(dot ? .headline : .callout).lineLimit(1)
+                Spacer(minLength: dot ? 4 : 8)
+                if answering, !dot { ProgressView().controlSize(.small) }
+                Text(CardDates.short(conversation.updatedAt))
+                    .appFont(dot ? .subheadline : .caption)
+                    .foregroundStyle(.secondary)
+            }
+            // The divider starts under the title, past the dot.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        }
+    }
+}
+
+/// FU SNS's row insets on the iPhone: little on the left, where the dot leaves room, more on the right.
+private struct RowInsets: ViewModifier {
+    var on: Bool
+
+    func body(content: Content) -> some View {
+        if on {
+            content.listRowInsets(EdgeInsets(top: FUSpacing.sm, leading: FUSpacing.xs,
+                                             bottom: FUSpacing.sm, trailing: FUSpacing.lg))
+        } else {
+            content
         }
     }
 }
