@@ -198,7 +198,7 @@ private struct ConversationRow: View {
     var conversation: Conversation
     var answering: Bool
     /// The iPhone's look, as FU SNS's chat list: a dot on the left while the Mac answers, then the
-    /// title in bold and the date. The iPad's sidebar keeps the spinner.
+    /// title and the date. The iPad's sidebar keeps the spinner.
     var dot: Bool
 
     var body: some View {
@@ -211,7 +211,8 @@ private struct ConversationRow: View {
                     .accessibilityHidden(!answering)
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(conversation.title).appFont(dot ? .headline : .callout).lineLimit(1)
+                // 16 pt and regular, as Android's titles: more of a title fits than in bold.
+                Text(conversation.title).appFont(.callout).lineLimit(1)
                 Spacer(minLength: dot ? 4 : 8)
                 if answering, !dot { ProgressView().controlSize(.small) }
                 Text(CardDates.short(conversation.updatedAt))
