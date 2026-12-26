@@ -19,6 +19,13 @@ final class AppModel {
     @ObservationIgnored private let workerAuth: WorkerAuthStore
 
     private static let tailscaleKey = "tailscaleURL"
+    private static let keepOfflineKey = "keepChatsOffline"
+
+    /// Settings' "Keep recent chats offline": the list and the newest messages of the chats opened most
+    /// recently are kept on this device (`ChatCache`). On unless turned off.
+    private(set) var keepChatsOffline: Bool
+    /// The token the client connected with, for naming its cache.
+    @ObservationIgnored private var connectedToken: String?
     /// Left over from before 3.1 (the home address, and the one address of 0.7 and earlier).
     private static let oldKeys = ["homeURL", "macURL"]
 
@@ -29,6 +36,7 @@ final class AppModel {
         let defaults = UserDefaults.standard
         Self.oldKeys.forEach(defaults.removeObject(forKey:))
         tailscaleURL = defaults.string(forKey: Self.tailscaleKey) ?? ""
+        keepChatsOffline = defaults.object(forKey: Self.keepOfflineKey) as? Bool ?? true
         TokenStore.removeLegacyAccess()
         TokenStore.upgradeAccessibility()
         let savedSession = TokenStore.loadWorkerSession()
@@ -83,6 +91,25 @@ final class AppModel {
         hasToken = false
         client?.close()
         client = nil
+        ChatCacheStore(key: "").clear()
+    }
+
+    /// Turns keeping recent chats on this device on or off; off deletes what's kept.
+    func setKeepChatsOffline(_ on: Bool) {
+        keepChatsOffline = on
+        UserDefaults.standard.set(on, forKey: Self.keepOfflineKey)
+        if on {
+            client?.setCache(cacheStore())
+        } else {
+            client?.setCache(nil)
+            ChatCacheStore(key: "").clear()
+        }
+    }
+
+    /// The file for this Mac's address and token: another's copy in it is deleted when it's read.
+    private func cacheStore() -> ChatCacheStore? {
+        guard keepChatsOffline, let token = connectedToken else { return nil }
+        return ChatCacheStore(key: ChatCache.key(address: tailscaleURL, token: token))
     }
 
     func authBaseURL(for urlText: String? = nil) -> URL? {
@@ -138,7 +165,8 @@ final class AppModel {
         client = nil
         guard !tailscaleURL.isEmpty, case .success(let settings) = ServerSettings.parse(url: tailscaleURL, token: token)
         else { return }
-        let fresh = RemoteClient(transport: DesktopAPI(settings: settings, auth: workerAuth))
+        connectedToken = token
+        let fresh = RemoteClient(transport: DesktopAPI(settings: settings, auth: workerAuth), cache: cacheStore())
         client = fresh
         if onScreen { fresh.start() }
     }

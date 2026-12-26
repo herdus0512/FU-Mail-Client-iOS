@@ -134,6 +134,14 @@ can't be checked right now. The connection indicator shows Connected, Connecting
   `updatedAt`) is unchanged isn't fetched, unless that's less than 10 seconds before this device was last
   up to date, or since: the dates are whole seconds and the two clocks may differ, so it's asked for new
   messages anyway. A chat whose fetch failed is fetched again after the next reconnect too, whatever its dates.
+- **Offline (Settings → Offline → Keep recent chats offline, on by default):** the chat list and the
+  newest 30 messages of the 10 chats opened last are kept on the device, so the app opens with them
+  at once and they can be read while the Mac can't be reached (their buttons are off until it's
+  connected). Other chats keep only their title and come from the Mac when opened, as do older
+  messages. On connecting, it catches up as after a reconnect, so an unchanged chat isn't fetched
+  again. The file (`chat-cache.json` in Application Support) is readable only while the device is
+  unlocked and isn't backed up. A copy from another address or token is deleted, not shown, and
+  **Forget token** or turning the switch off deletes it. **Clear** keeps only the list.
 
 ## Using it
 
@@ -252,7 +260,7 @@ can't be checked right now. The connection indicator shows Connected, Connecting
   cards, titles, labels) is iOS's own size for it times 0.88, 1 or 1.15, so they all change together
   and keep their proportions. iOS's own text size (Display & Brightness → Text Size) still counts.
 
-Not in this version: push notifications, offline mail, attachments.
+Not in this version: push notifications, attachments.
 
 ## Versions
 
@@ -354,6 +362,7 @@ FUMailKit/              the client side of the Mac's API (a Swift package; build
     Models/             cards, mail, notes, tasks, editors, events: copied from the Mac's FUMailCore
     Rules/              how cards show what the Mac sent (folding, Reply all, note entries)
     State/RemoteState   this device's copy of the Mac's state: a pure function of the events
+    State/ChatCache     what's kept of it between launches, and the file it's kept in
     Client/             settings, problems in plain words, the HTTP API and event stream, the client
   Tests/                the Android core's tests, ported case for case, with the same JSON fixtures
 App/                    the SwiftUI app (every file in it is part of the app target)

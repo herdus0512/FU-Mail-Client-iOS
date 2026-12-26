@@ -3,9 +3,9 @@ import Synchronization
 import Testing
 @testable import FUMailKit
 
-private let chat = id("PAGED")
+let chat = id("PAGED")
 
-private func names(_ from: Int, _ to: Int) -> [String] { (from...to).map { String(format: "M%02d", $0) } }
+func names(_ from: Int, _ to: Int) -> [String] { (from...to).map { String(format: "M%02d", $0) } }
 
 /// A stand-in Mac with one chat, answering `?limit=`, `?after=` and `?before=` as the Mac's API does (or, with
 /// `honoursPaging` off, as a Mac from before paging: the whole chat, whatever was asked). As Android's `Pager`.

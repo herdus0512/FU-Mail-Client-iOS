@@ -59,18 +59,46 @@ public final class RemoteClient {
     /// whole seconds, so the next catch-up asks again for chats changed around then or since (`dateLeeway`).
     @ObservationIgnored private var upToDateAt: Date?
 
+    /// Where the copy is kept between launches (`ChatCache`); nil keeps nothing.
+    @ObservationIgnored private var cache: ChatCacheStore?
+    /// The chats opened here, most recent first: the first ones keep their messages in the cache.
+    @ObservationIgnored private var recent: [Conversation.ID] = []
+    @ObservationIgnored private var cacheSave: Task<Void, Never>?
+    @ObservationIgnored private let cacheDelay: Duration
+    /// What the cache holds, for Settings: nil when nothing is kept.
+    public private(set) var cacheSummary: CacheSummary?
+
+    public struct CacheSummary: Equatable, Sendable {
+        /// Chats with messages kept.
+        public var chats: Int
+        public var bytes: Int
+    }
+
     /// Messages per page of a chat (`?limit=`), as the Mac's.
     public static let pageLimit = 30
 
     public var display: String { transport.display }
 
+    /// With `cache`, the copy kept there last time shows at once, until the Mac's comes; and it's kept there
+    /// from now on.
     public init(transport: any DesktopTransport, backoff: Backoff = Backoff(), typedHold: Duration = .seconds(1),
-                retryPauses: [Duration] = [2, 4, 8, 16, 30].map { .seconds($0) }, now: @escaping @Sendable () -> Date = { .now }) {
+                retryPauses: [Duration] = [2, 4, 8, 16, 30].map { .seconds($0) }, now: @escaping @Sendable () -> Date = { .now },
+                cache: ChatCacheStore? = nil, cacheDelay: Duration = .seconds(1)) {
         self.transport = transport
         self.backoff = backoff
         self.typedHold = typedHold
         self.retryPauses = retryPauses
         self.now = now
+        self.cache = cache
+        self.cacheDelay = cacheDelay
+        if let cache, let snapshot = cache.load() {
+            state.restore(snapshot)
+            // As it was when it was saved: the catch-up on connecting fetches what changed since.
+            upToDateAt = snapshot.savedAt
+            owed = snapshot.owed
+            recent = snapshot.recent
+            cacheSummary = CacheSummary(chats: snapshot.keptChats, bytes: cache.size ?? 0)
+        }
     }
 
     // MARK: Connection
@@ -88,13 +116,59 @@ public final class RemoteClient {
         eventsTask = nil
         stopUpdating()
         state.connection.connected = false
+        saveCache()
     }
 
-    /// This connection is finished (Settings changed).
+    /// This connection is finished (Settings changed). Nothing more is kept in the cache.
     public func close() {
+        cacheSave?.cancel()
+        cacheSave = nil
         closed = true
         stop()
         actionChain?.cancel()
+    }
+
+    // MARK: Cache
+
+    /// Keeps the copy in `store` from now on, or (nil) stops keeping it. Deleting the file is the caller's.
+    public func setCache(_ store: ChatCacheStore?) {
+        cache = store
+        if store == nil {
+            cacheSave?.cancel()
+            cacheSave = nil
+            cacheSummary = nil
+        } else {
+            saveCache()
+        }
+    }
+
+    /// Deletes what's kept: only the list is kept again, and the chats opened from now on.
+    public func clearCache() {
+        recent = []
+        cache?.clear()
+        saveCache()
+    }
+
+    /// Saves a moment after the last change, not on every one (an answer streams in as many).
+    private func scheduleCacheSave() {
+        guard cache != nil, !closed, cacheSave == nil else { return }
+        cacheSave = Task {
+            try? await Task.sleep(for: cacheDelay)
+            guard !Task.isCancelled else { return }
+            cacheSave = nil
+            saveCache()
+        }
+    }
+
+    private func saveCache() {
+        cacheSave?.cancel()
+        cacheSave = nil
+        guard let cache, !closed else { return }
+        let snapshot = ChatCache.snapshot(of: state, recent: recent, upToDateAt: upToDateAt, owed: owed, key: cache.key)
+        recent = snapshot.recent
+        if let bytes = cache.save(snapshot) {
+            cacheSummary = CacheSummary(chats: snapshot.keptChats, bytes: bytes)
+        }
     }
 
     private func runEvents() async {
@@ -158,6 +232,7 @@ public final class RemoteClient {
 
     func apply(_ event: APIEvent) {
         guard !closed else { return }
+        defer { scheduleCacheSave() }
         record(event)
         // Its newest message here won't be the one before those it missed any more: `?after=` would skip them.
         if event.type == "message_appended", let id = event.conversationID, owed[id] == .newer { owed[id] = .full }
@@ -361,6 +436,7 @@ public final class RemoteClient {
     private func update(_ change: (inout RemoteState) -> Void) {
         guard !closed else { return }
         change(&state)
+        scheduleCacheSave()
     }
 
     /// Runs a request in the background. A failure shows in the banner, or goes to `onFailure`; with
@@ -405,6 +481,9 @@ public final class RemoteClient {
     /// A conversation was opened: fetches a saved one's messages the first time, and tries again at once
     /// when it's out of date (unless it's being fetched right now).
     public func loadMessages(_ id: Conversation.ID) {
+        recent.removeAll { $0 == id }
+        recent.insert(id, at: 0)
+        scheduleCacheSave()
         if state.unloaded.contains(id) {
             run { try await self.fetchConversation(id) }
         } else if !fetches.values.contains(where: { $0.id == id && $0.round == round }) {

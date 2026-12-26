@@ -76,7 +76,7 @@ public enum OutOfDate: Equatable, Sendable {
 }
 
 /// How a loaded chat is fetched again after reconnecting (`RemoteState.refetchPlan`).
-public enum Refetch: Equatable, Sendable {
+public enum Refetch: String, Equatable, Sendable, Codable {
     /// Unchanged over there (well before this device was last up to date) and nothing was happening in it:
     /// the copy here stands.
     case skip

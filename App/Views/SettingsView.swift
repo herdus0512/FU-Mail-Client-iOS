@@ -109,6 +109,8 @@ struct SettingsView: View {
                 }
             }
 
+            OfflineSection()
+
             AboutSettingsSection(appName: "FU Mail")
         }
         .confirmationDialog("Forget the token?", isPresented: $confirmForget, titleVisibility: .visible) {
@@ -195,6 +197,38 @@ struct SettingsView: View {
 }
 
 /// One address with its label, and the plain-HTTP warning when it applies.
+/// Keep recent chats offline: the switch, what's kept, and Clear.
+private struct OfflineSection: View {
+    @Environment(AppModel.self) private var app
+    @State private var confirmClear = false
+
+    private var kept: String? {
+        guard app.keepChatsOffline, let summary = app.client?.cacheSummary else { return nil }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(summary.bytes), countStyle: .file)
+        return "\(summary.chats) \(summary.chats == 1 ? "chat" : "chats"), \(size)"
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Keep recent chats offline", isOn: Binding(get: { app.keepChatsOffline },
+                                                              set: { app.setKeepChatsOffline($0) }))
+            if let kept {
+                SettingsValueRow(label: "Kept", value: kept)
+                SettingsDestructiveButton("Clear") { confirmClear = true }
+            }
+        } header: {
+            Text("Offline")
+        } footer: {
+            Text("The chat list and the newest \(ChatCache.keptMessages) messages of the \(ChatCache.keptChats) chats you opened last, kept on this \(UIDevice.current.model) so they open at once and can be read without the Mac. Locked while the \(UIDevice.current.model) is, and not backed up.")
+        }
+        .confirmationDialog("Clear the chats kept offline?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear", role: .destructive) { app.client?.clearCache() }
+        } message: {
+            Text("Only the chat list stays. Chats you open from now on are kept again.")
+        }
+    }
+}
+
 private struct AddressRow: View {
     var label: String
     var placeholder: String
