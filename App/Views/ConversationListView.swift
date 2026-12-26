@@ -37,7 +37,8 @@ struct ConversationListView: View {
             }
         }
         .background(Self.isPad ? Color(.systemGroupedBackground) : Color(.systemBackground))
-        .navigationTitle("FU Mail")
+        // No title: the toolbar's buttons are the top of the page.
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // Side by side (iPad), the indicator sits over the chat, leaving the narrow column room.
             if !sideBySide {
@@ -45,8 +46,8 @@ struct ConversationListView: View {
                     ConnectionIndicator(client: app.client, onSettings: onSettings)
                 }
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if let client = app.client {
+            if let client = app.client {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task { if let id = await client.startConversation() { selection = id } }
                     } label: {
@@ -55,6 +56,10 @@ struct ConversationListView: View {
                     .accessibilityLabel("New conversation")
                     .keyboardShortcut("n", modifiers: .command)
                 }
+                // Each button in its own capsule, apart from the next.
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onSettings) { Label("Settings", systemImage: "gear") }
                     .accessibilityLabel("Settings")
             }
